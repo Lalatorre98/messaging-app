@@ -16,7 +16,21 @@ class MessagingClient:
             self.sock.sendall((json.dumps(data) + '\n').encode('utf-8'))
 
     def send_message(self, recipient, text):
-        self._send({'type': 'message', 'to': recipient, 'text': text})
+        self._send({
+            "type": "message",
+            "to": recipient,
+            "text": text
+        })
+
+        # SYVO Group Chats — Step 9B.1
+    def create_group(self, group_name, members):
+        """Send a group creation request to the server."""
+
+        self._send({
+            "type": "create_group",
+            "name": group_name,
+            "members": members
+        })
 
     def _listen(self):
         try:
@@ -43,4 +57,5 @@ class MessagingClient:
             "visible": visible
         })
 
+    
 

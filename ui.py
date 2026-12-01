@@ -143,6 +143,30 @@ class MessagingUI:
         self.sidebar_help = tk.Label(sidebar, text='Type a username and press +', bg=NAVY, fg='#8DA8B9', font=('Helvetica', 9))
         self.sidebar_help.pack(anchor='w', padx=18, pady=(8, 18))
 
+                # SYVO Group Chats — Step 9C.1
+        self.create_group_btn = tk.Label(
+            sidebar,
+            text="+  Create Group",
+            bg=self.palette["sidebar_alt"],
+            fg=self.palette["text"],
+            font=("Helvetica", 11, "bold"),
+            padx=14,
+            pady=12,
+            anchor="w",
+            cursor="hand2"
+        )
+
+        self.create_group_btn.pack(
+            fill="x",
+            padx=16,
+            pady=(0, 12)
+        )
+
+        self.create_group_btn.bind(
+            "<Button-1>",
+            lambda event: self.open_create_group()
+        )
+
         # SYVO User Discovery
         self.find_people_btn = tk.Label(
             sidebar,
@@ -382,6 +406,7 @@ class MessagingUI:
         bg=p["sidebar"],fg=p["secondary_text"], text="PERSONALIZATION")
         self.settings_btn.configure(bg=p["sidebar_alt"], fg=p["text"])
         self.find_people_btn.configure(bg=p["sidebar_alt"], fg=p["text"])
+        self.create_group_btn.configure(bg=p["sidebar_alt"],fg=p["text"])
         self.privacy_btn.configure(bg=p["sidebar_alt"],fg=p["text"])
         # Update My Profile colors when switching themes
         self.profile_row.configure(bg=p["sidebar"])
@@ -793,6 +818,374 @@ class MessagingUI:
         custom_btn.bind('<space>', lambda event: custom())
         refresh_preview()
         update_selection()
+
+
+    def add_group_participant(self):
+        """Add a username to the temporary group list."""
+
+        username = self.group_participant_var.get().strip()
+
+        # Reject empty usernames.
+        if not username:
+            return
+
+        # Prevent adding yourself.
+        if username == self.me:
+            messagebox.showwarning(
+                "SYVO Group Chats",
+                "You are already included in the group.",
+                parent=self.group_window
+            )
+            return
+
+        # Prevent duplicate participants.
+        if username in self.group_participants:
+            messagebox.showwarning(
+                "SYVO Group Chats",
+                "This participant has already been added.",
+                parent=self.group_window
+            )
+            return
+
+        # Maximum 19 participants plus the owner.
+        if len(self.group_participants) >= 19:
+            messagebox.showwarning(
+                "SYVO Group Chats",
+                "You have reached the group member limit.",
+                parent=self.group_window
+            )
+            return
+
+        # Add the participant.
+        self.group_participants.append(username)
+        self.group_members_list.insert(tk.END, username)
+
+        # Update participant count.
+        self.group_members_label.configure(
+            text=f"Participants ({len(self.group_participants)}/19)"
+        )
+
+        # Clear the input.
+        self.group_participant_var.set("")
+        self.group_participant_entry.focus_set()
+
+    def remove_group_participant(self):
+        """Remove a selected participant from the group."""
+
+        # Identify the selected participant.
+        selected = self.group_members_list.curselection()
+
+        # Do nothing if nobody is selected.
+        if not selected:
+            return
+
+        index = selected[0]
+
+        # Remove from the internal Python list.
+        self.group_participants.pop(index)
+
+        # Remove from the visible Tkinter list.
+        self.group_members_list.delete(index)
+
+        # Update the participant count.
+        self.group_members_label.configure(
+            text=f"Participants ({len(self.group_participants)}/19)"
+        )
+
+    def submit_group_creation(self):
+        """Validate group information before submission."""
+
+        group_name = self.group_name_var.get().strip()
+        members = self.group_participants.copy()
+
+        # Verify server connection.
+        if not self.connected or self.client is None:
+            messagebox.showwarning(
+                "SYVO Group Chats",
+                "Connect to the server first.",
+                parent=self.group_window
+            )
+            return
+
+        # Reject empty group names.
+        if not group_name:
+            messagebox.showwarning(
+                "SYVO Group Chats",
+                "Please enter a group name.",
+                parent=self.group_window
+            )
+            return
+
+        # Enforce the group name character limit.
+        if len(group_name) > 50:
+            messagebox.showwarning(
+                "SYVO Group Chats",
+                "Group names cannot exceed 50 characters.",
+                parent=self.group_window
+            )
+            return
+
+        # Require at least one additional participant.
+        if not members:
+            messagebox.showwarning(
+                "SYVO Group Chats",
+                "Please add at least one participant.",
+                parent=self.group_window
+            )
+            return
+
+        # Temporary confirmation for testing.
+        messagebox.showinfo(
+            "SYVO Group Chats",
+            f"Group name: {group_name}\n"
+            f"Participants: {', '.join(members)}\n"
+            f"Total members: {len(members) + 1}\n\n"
+            "Group validation successful!",
+            parent=self.group_window
+        )
+
+    def open_create_group(self):
+        """Open the SYVO group creation interface."""
+
+        if not self.connected:
+            messagebox.showwarning(
+                "Not connected",
+                "Connect to the server first."
+            )
+            return
+
+        # Prevent multiple group creation windows.
+        existing = getattr(self, "group_window", None)
+
+        if existing is not None and existing.winfo_exists():
+            existing.lift()
+            existing.focus_set()
+            return
+
+        # Create the popup window.
+        self.group_window = tk.Toplevel()
+        # Store selected group participants
+        self.group_participants = []
+
+        self.group_window.title("SYVO — Create Group")
+        self.group_window.geometry("420x580")
+        self.group_window.resizable(False, False)
+        self.group_window.configure(
+            bg=self.palette["sidebar_alt"]
+        )
+
+        # Window heading.
+        tk.Label(
+            self.group_window,
+            text="Create a Group",
+            font=("Helvetica", 22, "bold"),
+            bg=self.palette["sidebar_alt"],
+            fg=self.palette["text"]
+        ).pack(pady=(24, 8))
+
+        # Window description.
+        tk.Label(
+            self.group_window,
+            text="Bring your people together.",
+            font=("Helvetica", 11),
+            bg=self.palette["sidebar_alt"],
+            fg=self.palette["text"]
+        ).pack(pady=(0, 20))
+
+                # SYVO Group Chats — Step 9C.3
+        tk.Label(
+            self.group_window,
+            text="Group Name",
+            font=("Helvetica", 12, "bold"),
+            bg=self.palette["sidebar_alt"],
+            fg=self.palette["text"]
+        ).pack(anchor="w", padx=24, pady=(10, 6))
+
+        self.group_name_var = tk.StringVar(
+            master=self.group_window
+        )
+
+        self.group_name_entry = tk.Entry(
+            self.group_window,
+            textvariable=self.group_name_var,
+            font=("Helvetica", 13),
+            bg=self.palette["sidebar_alt"],
+            fg=self.palette["text"],
+            insertbackground=self.palette["text"],
+            relief="flat",
+            bd=0,
+            highlightthickness=1,
+            highlightbackground=self.palette["text"],
+            highlightcolor=self.palette["text"]
+        )
+
+        self.group_name_entry.pack(
+            fill="x",
+            padx=24,
+            ipady=10
+        )
+
+        self.group_name_entry.focus_set()
+
+        # SYVO Group Chats — Step 9C.4
+
+        tk.Label(
+            self.group_window,
+            text="Add Participants",
+            font=("Helvetica", 12, "bold"),
+            bg=self.palette["sidebar_alt"],
+            fg=self.palette["text"]
+        ).pack(anchor="w", padx=24, pady=(20, 6))
+
+        # Participant input container
+        participant_frame = tk.Frame(
+            self.group_window,
+            bg=self.palette["sidebar_alt"]
+        )
+
+        participant_frame.pack(fill="x", padx=24)
+
+        # Participant username variable
+        self.group_participant_var = tk.StringVar(
+            master=self.group_window
+        )
+
+        # Participant username input
+        self.group_participant_entry = tk.Entry(
+        participant_frame,
+        textvariable=self.group_participant_var,
+        font=("Helvetica", 13),
+        bg=self.palette["sidebar_alt"],
+        fg=self.palette["text"],
+        insertbackground=self.palette["text"],
+        relief="flat",
+        bd=0,
+        highlightthickness=1,
+        highlightbackground=self.palette["text"],
+        highlightcolor=self.palette["text"]
+    )
+
+        self.group_participant_entry.pack(
+            side="left",
+            fill="x",
+            expand=True,
+            ipady=10
+        )
+
+        # Add participant button
+        self.group_add_btn = tk.Label(
+        participant_frame,
+        text="+ Add",
+        font=("Helvetica", 11, "bold"),
+        bg=self.palette["text"],
+        fg=self.palette["sidebar_alt"],
+        padx=14,
+        pady=8,
+        relief="flat",
+        cursor="hand2"
+        )
+
+        self.group_add_btn.pack(
+            side="right",
+            padx=(8, 0),
+            fill="y"
+        )
+
+        self.group_add_btn.bind(
+        "<Button-1>",
+        lambda event: self.add_group_participant()
+        )
+
+        self.group_participant_entry.bind(
+        "<Return>",
+        lambda event: self.add_group_participant()
+    )
+        
+            # Selected participants heading
+        self.group_members_label = tk.Label(
+            self.group_window,
+            text="Participants (0/19)",
+            font=("Helvetica", 11, "bold"),
+            bg=self.palette["sidebar_alt"],
+            fg=self.palette["text"]
+        )
+
+        self.group_members_label.pack(
+            anchor="w",
+            padx=24,
+            pady=(20, 6)
+        )
+
+        # Selected participants list
+        self.group_members_list = tk.Listbox(
+            self.group_window,
+            height=5,
+            font=("Helvetica", 12),
+            bg=self.palette["sidebar_alt"],
+            fg=self.palette["text"],
+            selectbackground=self.palette["text"],
+            selectforeground=self.palette["sidebar_alt"],
+            relief="flat",
+            bd=0,
+            highlightthickness=1,
+            highlightbackground=self.palette["text"],
+            highlightcolor=self.palette["text"]
+        )
+
+        self.group_members_list.pack(
+            fill="x",
+            padx=24
+        )
+
+        # SYVO Group Chats — Remove participant button
+
+        self.group_remove_btn = tk.Label(
+            self.group_window,
+            text="− Remove Selected",
+            font=("Helvetica", 10, "bold"),
+            bg=self.palette["text"],
+            fg=self.palette["sidebar_alt"],
+            padx=12,
+            pady=6,
+            cursor="hand2"
+        )
+
+        self.group_remove_btn.pack(
+            anchor="e",
+            padx=24,
+            pady=(8, 0)
+        )
+
+        self.group_remove_btn.bind(
+            "<Button-1>",
+            lambda event: self.remove_group_participant()
+        )
+
+        # SYVO Group Chats — Create Group button
+
+        self.group_create_btn = tk.Label(
+            self.group_window,
+            text="Create Group",
+            font=("Helvetica", 13, "bold"),
+            bg=self.palette["text"],
+            fg=self.palette["sidebar_alt"],
+            padx=16,
+            pady=12,
+            cursor="hand2"
+        )
+
+        self.group_create_btn.pack(
+            side="bottom",
+            fill="x",
+            padx=24,
+            pady=24
+        )
+
+        self.group_create_btn.bind(
+            "<Button-1>",
+            lambda event: self.submit_group_creation()
+        )
+
 
     def new_conversation(self):
         peer = self.recipient.get().strip()
