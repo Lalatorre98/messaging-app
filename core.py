@@ -41,6 +41,10 @@ class MessagingClient:
         self.on_event({'type': 'info', 'text': 'Disconnected from server'})
 
     def close(self):
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
         self.sock.close()
     
 
@@ -59,3 +63,5 @@ class MessagingClient:
 
     
 
+    def action(self, kind, **fields):
+        self._send({'type':kind, **fields})

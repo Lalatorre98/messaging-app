@@ -3,6 +3,7 @@ from tkinter import filedialog, messagebox
 import io
 import os
 import json
+import hashlib
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageTk, UnidentifiedImageError, ImageOps
@@ -18,8 +19,12 @@ class ProfileWindow:
         self.window.minsize(400, 650)
         self.window.configure(bg=palette["background"])
         self.window.transient(parent)
-        self.profile_file = Path.home() / ".syvo_profile.json"
-        self.avatar_file = Path.home() / ".syvo_avatar.png"
+        # Separate local profiles by exact username, using a safe directory key.
+        key = hashlib.sha256(username.encode("utf-8")).hexdigest() if username else "guest"
+        profile_dir = Path.home() / ".syvo_profiles" / key
+        profile_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.profile_file = profile_dir / "profile.json"
+        self.avatar_file = profile_dir / "avatar.png"
         self.avatar_photo = None
         self.initial = username[:1].upper() if username else "?"
         self.accent = accent

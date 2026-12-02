@@ -1,6 +1,8 @@
 """Navy + teal desktop messaging interface. Compatible with existing core.py."""
 import tkinter as tk
-from tkinter import messagebox, colorchooser
+from tkinter import messagebox, colorchooser, filedialog, simpledialog
+import base64
+from collections import Counter
 import json
 from pathlib import Path
 from queue import Queue, Empty
@@ -61,6 +63,8 @@ class MessagingUI:
         self.me = ''
         self.active = None
         self.history = {}
+        self.groups = {}
+        self.read_sent = set()
         self.contacts = []
         self.online_users = []
         self.presence_users = []
@@ -277,6 +281,10 @@ class MessagingUI:
         self.send_btn.pack(side="right", fill="y", padx=(10, 0))
         self.send_btn.bind("<Button-1>", lambda event: self.send())
 
+        self.attach_btn = tk.Label(composer_inner, text="Attach", bg=self.accent, fg=WHITE, cursor="hand2", padx=8, pady=10)
+        self.attach_btn.pack(side="right", padx=5)
+        self.attach_btn.bind("<Button-1>", lambda e: self.attach_file())
+        self.chat_title.bind("<Button-1>", lambda e: self.manage_group())
         chat_holder = tk.Frame(right, bg=BG)
         self.chat_holder = chat_holder
         chat_holder.pack(fill='both', expand=True)
@@ -375,6 +383,7 @@ class MessagingUI:
         self.connect_btn.configure(bg=self.accent, fg="#FFFFFF")
         self.new_btn.configure(bg=self.accent, fg="#FFFFFF")
         self.send_btn.configure(bg=self.accent, fg="#FFFFFF")
+        self.attach_btn.configure(bg=self.accent, fg="#FFFFFF")
 
 
         self.logo.configure(bg=p["header"], fg=p["text"])
@@ -934,15 +943,10 @@ class MessagingUI:
             )
             return
 
-        # Temporary confirmation for testing.
-        messagebox.showinfo(
-            "SYVO Group Chats",
-            f"Group name: {group_name}\n"
-            f"Participants: {', '.join(members)}\n"
-            f"Total members: {len(members) + 1}\n\n"
-            "Group validation successful!",
-            parent=self.group_window
-        )
+        try:
+            self.client.create_group(group_name, members)
+        except OSError as exc:
+            messagebox.showerror("Group creation failed", str(exc))
 
     def open_create_group(self):
         """Open the SYVO group creation interface."""
@@ -1215,12 +1219,12 @@ class MessagingUI:
             row = tk.Frame(self.contact_area, bg=bg, height=66, cursor='hand2')
             row.pack(fill='x', pady=2, padx=8)
             row.pack_propagate(False)
-            avatar = tk.Label(row, text=peer[:1].upper(), bg=self.accent, fg=WHITE,
+            avatar = tk.Label(row, text="👥" if peer in self.groups else peer[:1].upper(), bg=self.accent, fg=WHITE,
                               font=('Helvetica', 13, 'bold'), width=3, height=2)
             avatar.pack(side='left', padx=(9, 10), pady=8)
             details = tk.Frame(row, bg=bg)
             details.pack(side='left', fill='both', expand=True, pady=9)
-            name = tk.Label(details, text=peer, bg=bg, fg=name_color, font=('Helvetica', 12, 'bold'), anchor='w')
+            name = tk.Label(details, text=self.groups.get(peer, {}).get("name", peer), bg=bg, fg=name_color, font=('Helvetica', 12, 'bold'), anchor='w')
             name.pack(fill='x')
             preview = self.history[peer][-1]['text'] if self.history[peer] else 'Start a conversation'
             label = tk.Label(details, text=preview[:26], bg=bg, fg=preview_color, font=('Helvetica', 10), anchor='w')
@@ -1258,9 +1262,11 @@ class MessagingUI:
             return
         
         
-        self.chat_title.configure(text='◉  ' + self.active)
+        self.chat_title.configure(text='◉  ' + self.groups.get(self.active, {}).get('name', self.active))
 
-        if self.active in self.presence_users:
+        if self.active in self.groups:
+            self.chat_hint.configure(text=f"{len(self.groups[self.active]['members'])} members · click title to manage", fg=self.palette['secondary_text'])
+        elif self.active in self.presence_users:
             self.chat_hint.configure(
                 text="● Online",
                 fg="#40C997"
@@ -1274,7 +1280,7 @@ class MessagingUI:
 
         items = self.history[self.active]
         if not items:
-            tk.Label(self.message_area, text=f'Say hello to {self.active} 👋', bg=chat_bg, fg=self.palette["secondary_text"],
+            tk.Label(self.message_area, text='Say hello 👋', bg=chat_bg, fg=self.palette["secondary_text"],
                      font=('Helvetica', 12)).pack(pady=75)
         for i, msg in enumerate(items):
             mine = msg['sender'] == 'me'
@@ -1282,18 +1288,61 @@ class MessagingUI:
             row = tk.Frame(self.message_area, bg=chat_bg)
             row.pack(fill='x', padx=22, pady=(19 if changed else 5, 2))
             
-            bubble = MessageBubble(row, text=msg["text"],
+            content = tk.Frame(row, bg=chat_bg)
+            content.pack(side="right" if mine else "left")
+            bubble = MessageBubble(content, text=msg["text"],
             background=self.palette["outgoing"] if mine else self.palette["incoming"],
             foreground="#FFFFFF" if mine else self.palette["text"],font=("Helvetica", 12))
 
-            bubble.pack(side='right' if mine else 'left')
+            bubble.pack(anchor='e' if mine else 'w')
+            attachment = msg.get('attachment')
+            if attachment:
+                self.show_image_preview(content, attachment, mine)
+
             last_in_group = i == len(items) - 1 or items[i + 1]['sender'] != msg['sender']
-            if last_in_group:
+            if True:
                 meta = tk.Frame(self.message_area, bg=chat_bg)
                 meta.pack(fill='x', padx=25)
-                tk.Label(meta, text=('You' if mine else self.active) + '  ·  ' + msg['time'],
+                tk.Label(meta, text=('You' if mine else msg['sender']) + '  ·  ' + msg['time'] + self.message_status(msg),
                          bg=chat_bg, fg=self.palette["secondary_text"], font=('Helvetica', 9)).pack(side='right' if mine else 'left')
+            if msg.get('id'):
+                actions = tk.Frame(self.message_area, bg=chat_bg)
+                actions.pack(anchor='e' if mine else 'w', padx=25)
+                for label, callback in [('React', lambda m=msg: self.react_message(m))] + ([('Edit', lambda m=msg: self.edit_message(m))] if mine and not msg.get('attachment') else []) + ([('Save attachment', lambda m=msg: self.save_attachment(m))] if msg.get('attachment') else []):
+                    control = tk.Label(actions, text=label, bg=chat_bg, fg=self.palette['text'], cursor='hand2', padx=6)
+                    control.pack(side='left')
+                    control.bind('<Button-1>', lambda e, cb=callback: cb())
+                if msg.get('reactions'):
+                    tk.Label(actions, text='  '.join(f'{k} {v}' for k,v in Counter(msg['reactions'].values()).items()), bg=chat_bg, fg=self.palette['text']).pack(side='left')
+                if not mine and msg['id'] not in self.read_sent and self.connected:
+                    try:
+                        self.client.action('read', id=msg['id'])
+                        self.read_sent.add(msg['id'])
+                    except OSError:
+                        pass
         self.root.after_idle(lambda: self.canvas.yview_moveto(1.0))
+
+    def show_image_preview(self, row, attachment, mine):
+        """Render bounded image thumbnails; retain the ordinary file fallback."""
+        try:
+            from PIL import Image, ImageTk, ImageOps
+            from io import BytesIO
+            if Path(attachment['name']).suffix.lower() not in {'.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp'}:
+                return
+            data = base64.b64decode(attachment['data'], validate=True)
+            with Image.open(BytesIO(data)) as source:
+                if source.width * source.height > 20_000_000:
+                    return
+                source.draft('RGB', (320, 240))
+                image = ImageOps.exif_transpose(source)
+                image.thumbnail((320, 240))
+                photo = ImageTk.PhotoImage(image.convert('RGBA'), master=row)
+            preview = tk.Label(row, image=photo, bg=self.palette['chat'], bd=0)
+            preview.image = photo
+            preview.pack(anchor='e' if mine else 'w', pady=4, before=row.winfo_children()[0])
+        except Exception:
+            # Unsupported or damaged images remain downloadable attachments.
+            return
 
     def connect(self):
         name = self.username.get().strip()
@@ -1354,7 +1403,6 @@ class MessagingUI:
             return
         try:
             self.client.send_message(self.active, text)
-            self.add_message(self.active, 'me', text)
             self.message.delete("1.0", "end")
             self.message.configure(height=1)
         except OSError as exc:
@@ -1366,10 +1414,49 @@ class MessagingUI:
                 event = self.events.get_nowait()
                 kind = event.get('type')
                 if kind == 'message':
-                    peer = str(event.get('from', 'Unknown'))
-                    self.add_message(peer, peer, str(event.get('text', '')))
-                    if self.active is None:
-                        self.select_contact(peer)
+                    sender = event.get('from', 'Unknown')
+                    peer = 'group:' + event['group_id'] if event.get('group_id') else (event.get('to') if sender == self.me else sender)
+                    if peer not in self.history:
+                        self.history[peer] = []
+                        self.contacts.insert(0, peer)
+                    attachment = event.get('attachment')
+                    text = event.get('text', '') + (('\n📎 ' + attachment['name']) if attachment else '')
+                    msg = {'sender': 'me' if sender == self.me else sender, 'text': text.strip(), 'time': datetime.now().strftime('%I:%M %p'), 'id': event.get('id'), 'attachment': attachment}
+                    self.history[peer].append(msg)
+                    if sender != self.me and msg['id']:
+                        try: self.client.action('delivered', id=msg['id'])
+                        except OSError: pass
+                    if self.active is None: self.active = peer
+                    self.render_contacts()
+                    if self.active == peer: self.render_chat()
+                elif kind == 'group_created':
+                    peer = 'group:' + event['group_id']
+                    new = peer not in self.groups
+                    self.groups[peer] = event
+                    if peer not in self.history:
+                        self.history[peer] = []
+                        self.contacts.insert(0, peer)
+                    if new and event.get('owner') == self.me:
+                        self.active = peer
+                        window = getattr(self, 'group_window', None)
+                        if window is not None and window.winfo_exists(): window.destroy()
+                    self.render_contacts(); self.render_chat()
+                elif kind == 'group_removed':
+                    peer = 'group:' + event['group_id']
+                    self.groups.pop(peer, None); self.history.pop(peer, None)
+                    if peer in self.contacts: self.contacts.remove(peer)
+                    if self.active == peer: self.active = None
+                    self.render_contacts(); self.render_chat()
+                elif kind in ('receipt', 'edit', 'react'):
+                    for items in self.history.values():
+                        for msg in items:
+                            if msg.get('id') == event.get('id'):
+                                if kind == 'receipt': msg.update({k:event[k] for k in ('delivered','read','total')})
+                                elif kind == 'edit': msg.update(text=event['text'], edited=True)
+                                else: msg['reactions'] = event['reactions']
+                    self.render_contacts(); self.render_chat()
+                elif kind == 'error':
+                    messagebox.showwarning('SYVO', event.get('text', 'Request failed'))
 
                 elif kind == 'users_list':
                     self.online_users = event.get('users', [])
@@ -1413,3 +1500,58 @@ class MessagingUI:
         if self.client:
             self.client.close()
         self.root.destroy()
+
+    def message_status(self, msg):
+        status = ' · Edited' if msg.get('edited') else ''
+        if msg['sender'] == 'me' and msg.get('id'):
+            total = msg.get('total', 1)
+            if msg.get('read'): status += f" · Read {msg['read']}/{total}"
+            elif msg.get('delivered'): status += f" · Delivered {msg['delivered']}/{total}"
+            else: status += ' · Sent'
+        return status
+
+    def request_action(self, kind, **fields):
+        if not self.connected or not self.client:
+            messagebox.showwarning('SYVO', 'Connect first'); return
+        try: self.client.action(kind, **fields)
+        except OSError as exc: messagebox.showerror('SYVO', str(exc))
+
+    def manage_group(self):
+        group = self.groups.get(self.active)
+        if not group: return
+        if group.get('owner') != self.me:
+            messagebox.showinfo(group['name'], ', '.join(group['members'])); return
+        value = simpledialog.askstring('Group members', 'Enter comma-separated usernames (include yourself):', initialvalue=', '.join(group['members']), parent=self.root)
+        if value is not None:
+            self.request_action('group_members', group_id=group['group_id'], members=[n.strip() for n in value.split(',') if n.strip()])
+
+    def react_message(self, msg):
+        choices = ['👍','❤️','😂','🔥','😮','😢']
+        window = tk.Toplevel(self.root); window.title('React')
+        for emoji in choices:
+            def choose(e=emoji):
+                self.request_action('react', id=msg['id'], emoji=e); window.destroy()
+            tk.Button(window, text=emoji, command=choose).pack(side='left', padx=4, pady=12)
+
+    def edit_message(self, msg):
+        value = simpledialog.askstring('Edit message', 'Message:', initialvalue=msg['text'], parent=self.root)
+        if value and value.strip(): self.request_action('edit', id=msg['id'], text=value.strip())
+
+    def attach_file(self):
+        if not self.connected or not self.active:
+            messagebox.showwarning('SYVO', 'Connect and select a conversation first'); return
+        filename = filedialog.askopenfilename(parent=self.root)
+        if not filename: return
+        try:
+            path = Path(filename)
+            with path.open('rb') as stream: data = stream.read(3*1024*1024+1)
+            if not 0 < len(data) <= 3*1024*1024: raise ValueError('Choose a nonempty file up to 3 MiB.')
+            self.request_action('message', to=self.active, text='', attachment={'name':path.name,'data':base64.b64encode(data).decode('ascii')})
+        except (OSError, ValueError) as exc: messagebox.showerror('Attachment', str(exc))
+
+    def save_attachment(self, msg):
+        attachment = msg['attachment']
+        path = filedialog.asksaveasfilename(initialfile=Path(attachment['name']).name, parent=self.root)
+        if path:
+            try: Path(path).write_bytes(base64.b64decode(attachment['data'], validate=True))
+            except (OSError, ValueError) as exc: messagebox.showerror('Attachment', str(exc))

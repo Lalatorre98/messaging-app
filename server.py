@@ -1,297 +1,165 @@
-import socket
-import threading
-import json
-import uuid # Generate unique group IDs
-
-HOST = '0.0.0.0'
+"""SYVO restricted-network demo server; all state is temporary."""
+import socket, threading, json, uuid, os, base64
+HOST = os.environ.get('SYVO_HOST', '127.0.0.1')
 PORT = 5050
-clients = {}
-lock = threading.Lock()#protects and manages access to shared resources (clients and discovery_visibility) across threads
-# SYVO Group Chats
-# Store group information while the server is running.
-# Groups are removed when the server restarts.
-groups = {}
+LIMIT = 3 * 1024 * 1024
+FRAME = 5 * 1024 * 1024
+lock = threading.RLock()
+clients, visibility, groups, messages = {}, {}, {}, {}
+REACTIONS = ('👍','❤️','😂','🔥','😮','😢')
 
-def generate_group_id():
-    """Generate a unique group ID."""
-    return str(uuid.uuid4())
-
-def create_group(group_name,owner, members):
-    """Create a new SYVO group in server memory and return its unique ID."""
-    group_id = generate_group_id()
-    #The creater must always belong to the group, so we add them to the members list if not already present
-    member_list=list(dict.fromkeys([owner] + members))  # Remove duplicates while preserving order
-
+def send(name, event):
     with lock:
-        groups[group_id] = {
-            "name": group_name,
-            "owners": owner,
-            "members": member_list
-        }
-    return group_id
+        target = clients.get(name)
+    if not target: return False
+    sock, guard = target
+    try:
+        with guard: sock.sendall((json.dumps(event)+'\n').encode())
+        return True
+    except OSError: return False
 
-def is_group_member(group_id, username):
-    """Check whether a user belongs to a SYVO group."""
-
+def broadcast():
     with lock:
-        group = groups.get(group_id) #safely access the groups dictionary to retrieve the group information for the given group_id. If the group_id does not exist, group will be None.
+        names = list(clients)
+        visible = {n for n in names if visibility.get(n)}
+    for n in names:
+        for kind in ('users_list','presence_list'):
+            send(n, {'type':kind,'users':sorted(visible-{n})})
 
-        if group is None:
-            return False
+def group_event(gid, kind='group_created'):
+    g = groups[gid]
+    return {'type':kind,'group_id':gid,**g}
 
-        return username in group["members"]
-
-def is_group_owner(group_id, username):
-    """Check whether a user owns a SYVO group."""
-
-    with lock:
-        group = groups.get(group_id)
-
-        if group is None:
-            return False
-
-        return group["owner"] == username
-
-def is_valid_group_name(group_name):
-    """Validate a SYVO group name."""
-
-    if not isinstance(group_name, str):
-        return False
-
-    group_name = group_name.strip()# Remove leading and trailing whitespace from the group name to ensure that the validation checks are performed on the actual content of the name, rather than any accidental spaces that may have been included by the user.
-
-    if not 1 <= len(group_name) <= 50:
-        return False
-
-    return True
-
-
-def is_valid_group_members(owner, members):
-    """Validate the participants of a SYVO group."""
-
-    if not isinstance(owner, str) or not owner.strip():
-        return False
-
-    if not isinstance(members, list):
-        return False
-
-    if any(
-        not isinstance(member, str) or not member.strip()
-        for member in members
-    ):
-        return False
-
-    all_members = [owner] + members
-
-    if len(all_members) > 20:
-        return False
-
-    if len(all_members) != len(set(all_members)):
-        return False
-
-    return True
-
-# User Discovery privacy preferences
-# False = hidden, True = discoverable
-#only an in-memory setting for the demo. Handling persistence and account based
-#settings later
-discovery_visibility = {}
-
-
-def send(sock, payload):
-    sock.sendall((json.dumps(payload) + '\n').encode('utf-8'))
-
-
-def broadcast_online_users():
-    """Update discovery lists and existing conversation presence."""
-    with lock:
-        connected = list(clients.items())
-        visible_users = {
-            name for name, _ in connected
-            if discovery_visibility.get(name, False)
-        }
-
-    all_online = {name for name, _ in connected}
-
-    for username, conn in connected:
-        discoverable = sorted(
-            name for name in visible_users
-            if name != username
-        )
-
-        try:
-            send(conn, {
-                "type": "users_list",
-                "users": discoverable
-            })
-            # Only broadcast discoverable users for now.
-            # Hidden users must not be exposed through presence updates.
-            send(conn, {
-                "type": "presence_list",
-                "users": sorted(visible_users - {username})
-            })
-        except OSError:
-            pass
-
-
+def valid_name(n):
+    return isinstance(n,str) and 0 < len(n) <= 64 and n == n.strip() and not n.startswith('group:') and all(c.isprintable() for c in n)
 
 def handle(conn):
-    username = None
+    name = None
     try:
-        reader = conn.makefile('r', encoding='utf-8')
-        hello = json.loads(reader.readline())
-        username = str(hello.get('username', '')).strip()
-        if not username:
-            send(conn, {'type': 'error', 'text': 'Username required'})
-            return
-        with lock:
-            if username in clients:
-                send(conn, {'type': 'error', 'text': 'Username already connected'})
-                return
-            clients[username] = conn
-            discovery_visibility[username] = False  # Default to hidden for privacy
-        send(conn, {'type': 'info', 'text': f'Connected as {username}'})
-        broadcast_online_users()
-        
-        for line in reader:
-            msg = json.loads(line)
-
-
-            if msg.get("type") == "set_discovery":
-                visible = msg.get("visible")
-
-                if not isinstance(visible, bool):
-                    send(conn, {
-                        "type": "error",
-                        "text": "Invalid discovery setting"
-                    })
-                    continue
-
-                with lock:
-                    discovery_visibility[username] = visible
-
-                send(conn, {
-                    "type": "discovery_updated",
-                    "visible": visible
-                })
-
-                broadcast_online_users()
-                continue
-
-
-
-            if msg.get('type') == 'list_users':
-                
-                with lock:
-                    online_users = [
-                        name for name in clients
-                        if name != username
-                        and discovery_visibility.get(name, False)]
-
-                   
-
-                send(conn, {
-                    'type': 'users_list',
-                    'users': online_users
-                })
-                continue
-
-            # Recognize group creation requests
-            #TCP Connection is used to send a JSON message to the server, which includes the type of request (create_group), the name of the group, and the list of members. 
-            # The server then processes this request, validates the group name and members, and either creates the group or returns an error message if validation fails.
-
-            #Previously, the server did not have a mechanism to handle group creation requests. Now, it can receive a request to create a group, validate the provided group name and members, and respond accordingly. 
-            # If the validation passes, the server creates the group and sends back a confirmation message with the group ID and details. If validation fails, it sends an error message indicating what went wrong.
-            if msg.get("type") == "create_group":
-                group_name = msg.get("name")
-                members = msg.get("members")
-
-                # Validate before creating a group.
-                if not is_valid_group_name(group_name):
-                    send(conn, {
-                        "type": "error",
-                        "text": "Invalid group name."
-                    })
-                    continue
-
-                if not is_valid_group_members(username, members):
-                    send(conn, {
-                        "type": "error",
-                        "text": "Invalid group participants."
-                    })
-                    continue
-
-                # The owner comes from the server's connection state.
-                group_id = create_group(group_name, username, members)
-
-                if group_id is None:
-                    send(conn, {
-                        "type": "error",
-                        "text": "Group creation failed."
-                    })
-                    continue
-
-                send(conn, {
-                    "type": "group_created",
-                    "group_id": group_id,
-                    "name": group_name.strip(),
-                    "members": [username] + members
-                })
-                continue
-
-
-
-            recipient = str(msg.get('to', '')).strip()
-            body = str(msg.get('text', '')).strip()
-            if not recipient or not body:
-                continue
+        with conn.makefile('rb') as reader:
+            raw = reader.readline(4097)
+            if len(raw)>4096: return
+            hello = json.loads(raw)
+            n = hello.get('username','')
             with lock:
-                target = clients.get(recipient)
-            if target:
+                if not valid_name(n) or n in clients or len(clients)>=20:
+                    conn.sendall(b'{"type":"error","text":"Invalid or unavailable username"}\n'); return
+                name=n; clients[name]=(conn,threading.Lock()); visibility[name]=False
+                existing=[group_event(g) for g in groups if name in groups[g]['members']]
+            send(name,{'type':'info','text':f'Connected as {name}'})
+            for e in existing: send(name,e)
+            broadcast()
+            while True:
+                raw=reader.readline(FRAME+1)
+                if not raw or len(raw)>FRAME or not raw.endswith(b'\n'): break
                 try:
-                    send(target, {
-                        'type': 'message',
-                        'from': username,
-                        'text': body
-                    })
-
-                    send(conn, {
-                        'type': 'info',
-                        'text': f'Delivered to {recipient}'
-                    })
-
-                except OSError:
-                    send(conn, {
-                        'type': 'error',
-                        'text': 'Delivery failed'
-                    })
-            else:
-                send(conn, {'type': 'error', 'text': f'{recipient} is not connected'})
-    except (OSError, ValueError, json.JSONDecodeError):
-        pass
-
+                    m=json.loads(raw)
+                    if not isinstance(m,dict): raise ValueError('Invalid request')
+                    dispatch(name,m)
+                except (ValueError,TypeError,KeyError) as e:
+                    send(name,{'type':'error','text':str(e)[:150]})
+    except (OSError,ValueError,AttributeError): pass
     finally:
-        user_removed = False
-
         with lock:
-            if username and clients.get(username) is conn:
-                del clients[username]
-                discovery_visibility.pop(username, None)
-                user_removed = True
-
+            if name and clients.get(name,(None,))[0] is conn:
+                clients.pop(name,None); visibility.pop(name,None)
         conn.close()
+        if name: broadcast()
 
-        if user_removed:
-            broadcast_online_users()
-        
+def dispatch(name,m):
+    kind=m.get('type')
+    if kind=='list_users':
+        with lock: users=sorted(n for n in clients if n!=name and visibility.get(n))
+        send(name,{'type':'users_list','users':users}); return
+    if kind=='set_discovery':
+        if not isinstance(m.get('visible'),bool): raise ValueError('Invalid discovery setting')
+        with lock: visibility[name]=m['visible']
+        send(name,{'type':'discovery_updated','visible':m['visible']}); broadcast(); return
+    if kind=='create_group':
+        title=m.get('name'); members=m.get('members')
+        if not isinstance(title,str) or not 1<=len(title.strip())<=50: raise ValueError('Invalid group name.')
+        if not isinstance(members,list) or not 1<=len(members)<=19 or not all(valid_name(n) for n in members) or len(set(members+[name]))!=len(members)+1: raise ValueError('Invalid group participants.')
+        with lock:
+            if len(groups)>=100: raise ValueError('Group limit reached')
+            gid=str(uuid.uuid4()); groups[gid]={'name':title.strip(),'owner':name,'members':[name]+members}; e=group_event(gid)
+        for n in e['members']: send(n,e)
+        return
+    if kind=='group_members':
+        gid=m.get('group_id'); members=m.get('members')
+        with lock:
+            g=groups.get(gid)
+            if not g or g['owner']!=name: raise ValueError('Only the owner can change members')
+            if not isinstance(members,list) or not 1<=len(members)<=20 or not all(valid_name(n) for n in members) or name not in members or len(set(members))!=len(members): raise ValueError('Invalid members')
+            removed=set(g['members'])-set(members); g['members']=members; e=group_event(gid,'group_created')
+        for n in removed: send(n,{'type':'group_removed','group_id':gid})
+        for n in members: send(n,e)
+        return
+    if kind=='message':
+        to=m.get('to'); text=m.get('text',''); attachment=m.get('attachment')
+        if not isinstance(to,str) or not isinstance(text,str) or len(text)>8000: raise ValueError('Invalid message')
+        if attachment is not None:
+            if not isinstance(attachment,dict): raise ValueError('Invalid attachment')
+            filename=attachment.get('name'); data=attachment.get('data')
+            if not isinstance(filename,str) or not 1<=len(filename)<=200 or '/' in filename or '\\' in filename or not isinstance(data,str) or len(data)>4*LIMIT//3+4: raise ValueError('Invalid attachment')
+            if not 0<len(base64.b64decode(data,validate=True))<=LIMIT: raise ValueError('Attachment exceeds 3 MiB or is empty')
+            attachment={'name':filename,'data':data}
+        if not text.strip() and attachment is None: raise ValueError('Empty message')
+        with lock:
+            gid=to[6:] if to.startswith('group:') else None
+            if gid is not None:
+                g=groups.get(gid)
+                if not g or name not in g['members']: raise ValueError('Not a group member')
+                audience=set(g['members'])
+            else:
+                if to==name or to not in clients: raise ValueError('Recipient is not connected')
+                audience={name,to}
+            mid=str(uuid.uuid4()); record={'sender':name,'audience':audience,'group_id':gid,'attachment':attachment is not None,'delivered':set(),'read':set(),'reactions':{}}
+            if len(messages)>=2000: messages.pop(next(iter(messages)))
+            messages[mid]=record
+        e={'type':'message','id':mid,'from':name,'to':to,'group_id':gid,'text':text,'attachment':attachment}
+        # Echo to sender first; recipients acknowledge actual client receipt.
+        send(name,e)
+        for n in audience-{name}: send(n,e)
+        return
+    if kind in ('delivered','read','edit','react'):
+        mid=m.get('id')
+        with lock:
+            r=messages.get(mid)
+            if not r or name not in r['audience']: raise ValueError('Message unavailable')
+            audience=set(r['audience'])
+            if r['group_id']:
+                audience &= set(groups[r['group_id']]['members'])
+            if name not in audience: raise ValueError('Not a group member')
+            if kind in ('delivered','read'):
+                if name==r['sender']: return
+                r['delivered'].add(name)
+                if kind=='read': r['read'].add(name)
+                e={'type':'receipt','id':mid,'delivered':len(r['delivered']),'read':len(r['read']),'total':len(r['audience'])-1}
+                audience={r['sender']} & audience
+            elif kind=='edit':
+                text=m.get('text')
+                if name!=r['sender'] or r['attachment'] or not isinstance(text,str) or not 1<=len(text.strip())<=8000: raise ValueError('Cannot edit this message')
+                e={'type':'edit','id':mid,'text':text.strip()}
+            else:
+                emoji=m.get('emoji')
+                if emoji not in REACTIONS: raise ValueError('Invalid reaction')
+                if r['reactions'].get(name)==emoji: r['reactions'].pop(name)
+                else: r['reactions'][name]=emoji
+                e={'type':'react','id':mid,'reactions':dict(r['reactions'])}
+        for n in audience: send(n,e)
+        return
+    raise ValueError('Unknown request')
 
-
-
-with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
-    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    server.bind((HOST, PORT))
-    server.listen()
-    print(f'Server listening on port {PORT}', flush=True)
-    while True:
-        conn, _ = server.accept()
-        threading.Thread(target=handle, args=(conn,), daemon=True).start()
+if __name__=='__main__':
+    with socket.socket() as server:
+        server.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+        server.bind((HOST,PORT)); server.listen(20)
+        print(f'Server listening on {HOST}:{PORT}',flush=True)
+        slots=threading.BoundedSemaphore(20)
+        def run(conn):
+            try: handle(conn)
+            finally: slots.release()
+        while True:
+            conn,_=server.accept()
+            if not slots.acquire(False): conn.close(); continue
+            threading.Thread(target=run,args=(conn,),daemon=True).start()
