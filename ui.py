@@ -8,6 +8,9 @@ from pathlib import Path
 from queue import Queue, Empty
 from datetime import datetime
 import colorsys
+import hashlib
+import io
+from PIL import Image, ImageTk, ImageDraw, ImageOps
 from core import MessagingClient
 from themes import THEMES, DEFAULT_THEME
 from message_bubble import MessageBubble
@@ -23,7 +26,6 @@ MUTED = '#687A8E'
 WHITE = '#FFFFFF'
 
 
-
 class MessagingUI:
 
     def build_palette(self):
@@ -34,7 +36,7 @@ class MessagingUI:
         theme["chat"] = theme["background"]
         theme["selected"] = theme["sidebar_alt"]
         return theme
-    
+
     def change_appearance(self, theme_name):
 
         """Switch between SYVO's dark and light themes."""
@@ -47,7 +49,6 @@ class MessagingUI:
         self.palette = self.build_palette()
         self.palette["accent"] = self.accent
         self.palette["outgoing"] = self.accent
-
 
         self.apply_theme()
         self.save_theme()
@@ -63,8 +64,13 @@ class MessagingUI:
         self.me = ''
         self.active = None
         self.history = {}
+        self.deleted_chats = {}
         self.groups = {}
         self.read_sent = set()
+        self.avatars = {}
+        self.avatar_images = {}
+        self.local_avatar_signature = None
+        self.avatar_uploaded = False
         self.contacts = []
         self.unread = {}
         self.search_var = tk.StringVar(master=root)
@@ -77,7 +83,7 @@ class MessagingUI:
         self.accent = TEAL
         self.settings_file = Path.home() / '.syvo_theme.json'
         self.load_theme()
-        self.base_theme= THEMES[self.theme_name].copy()
+        self.base_theme = THEMES[self.theme_name].copy()
         self.palette = self.build_palette()
         self.palette["accent"] = self.accent
         self.palette["outgoing"] = self.accent
@@ -87,25 +93,27 @@ class MessagingUI:
         header.pack_propagate(False)
 
         self.logo = tk.Label(header, text="◈  SYVO", bg=WHITE, fg=NAVY, font=("Helvetica", 18, "bold")
-        )
+                             )
         self.logo.pack(side="left", padx=(22, 18))
 
         self.username_label = tk.Label(header, text='Username', bg=WHITE, fg=MUTED, font=('Helvetica', 10))
         self.username_label.pack(side='left')
-        self.username = tk.Entry(header, width=12, relief='flat', bg=BG, fg=INK, font=('Helvetica', 12), insertbackground=INK)
+        self.username = tk.Entry(header, width=12, relief='flat', bg=BG, fg=INK, font=('Helvetica', 12),
+                                 insertbackground=INK)
         self.username.pack(side='left', ipady=8, padx=(7, 14))
         self.server_label = tk.Label(header, text='Server', bg=WHITE, fg=MUTED, font=('Helvetica', 10))
         self.server_label.pack(side='left')
-        self.host = tk.Entry(header, width=13, relief='flat', bg=BG, fg=INK, font=('Helvetica', 12), insertbackground=INK)
+        self.host = tk.Entry(header, width=13, relief='flat', bg=BG, fg=INK, font=('Helvetica', 12),
+                             insertbackground=INK)
         self.host.insert(0, '127.0.0.1')
         self.host.pack(side='left', ipady=8, padx=(7, 12))
 
-        self.connect_btn = tk.Label(header, text="Connect", bg=self.accent, fg=WHITE, font=("Helvetica", 11, "bold"), padx=15, pady=10, cursor="hand2"
-        )
+        self.connect_btn = tk.Label(header, text="Connect", bg=self.accent, fg=WHITE, font=("Helvetica", 11, "bold"),
+                                    padx=15, pady=10, cursor="hand2"
+                                    )
 
         self.connect_btn.pack(side="left")
         self.connect_btn.bind("<Button-1>", lambda event: self.connect())
-
 
         self.status = tk.Label(header, text='● Offline', bg=WHITE, fg=MUTED, font=('Helvetica', 10))
         self.status.pack(side='right', padx=20)
@@ -119,7 +127,8 @@ class MessagingUI:
         self.sidebar = sidebar
         sidebar.pack(side='left', fill='y')
         sidebar.pack_propagate(False)
-        self.sidebar_title = tk.Label(sidebar, text='CONVERSATIONS', bg=NAVY, fg='#AFC5D4', font=('Helvetica', 10, 'bold'))
+        self.sidebar_title = tk.Label(sidebar, text='CONVERSATIONS', bg=NAVY, fg='#AFC5D4',
+                                      font=('Helvetica', 10, 'bold'))
         self.sidebar_title.pack(anchor='w', padx=19, pady=(24, 12))
         new_row = tk.Frame(sidebar, bg=NAVY)
         self.new_row = new_row
@@ -144,12 +153,13 @@ class MessagingUI:
         self.new_btn.bind(
             "<Button-1>",
             lambda event: self.new_conversation())
-        
+
         self.new_btn.pack(side='left', padx=(7, 0))
-        self.sidebar_help = tk.Label(sidebar, text='Type a username and press +', bg=NAVY, fg='#8DA8B9', font=('Helvetica', 9))
+        self.sidebar_help = tk.Label(sidebar, text='Type a username and press +', bg=NAVY, fg='#8DA8B9',
+                                     font=('Helvetica', 9))
         self.sidebar_help.pack(anchor='w', padx=18, pady=(8, 18))
 
-                # SYVO Group Chats — Step 9C.1
+        # SYVO Group Chats — Step 9C.1
         self.create_group_btn = tk.Label(
             sidebar,
             text="+  Create Group",
@@ -186,9 +196,8 @@ class MessagingUI:
             cursor="hand2"
         )
         self.find_people_btn.pack(fill="x", padx=16, pady=(0, 5))
-        self.find_people_btn.bind("<Button-1>",lambda event: self.open_find_people())
+        self.find_people_btn.bind("<Button-1>", lambda event: self.open_find_people())
 
-        
         self.privacy_btn = tk.Label(
             sidebar,
             text="🔒  Privacy Settings",
@@ -206,13 +215,12 @@ class MessagingUI:
             lambda event: self.open_privacy_settings()
         )
 
-
         theme_row = tk.Frame(sidebar, bg=NAVY)
         self.theme_row = theme_row
         theme_row.pack(fill='x', padx=16, pady=(0, 5))
         theme_row.pack_propagate(True)
         self.theme_label = tk.Label(theme_row, text='MY COLOR', bg=NAVY, fg='#AFC5D4', font=('Helvetica', 9, 'bold'))
-        self.theme_label.pack(anchor="w",pady=(0, 3))
+        self.theme_label.pack(anchor="w", pady=(0, 3))
         self.settings_btn = tk.Label(theme_row, text="⚙  Appearance", bg=NAVY_2, fg=WHITE,
                                      font=('Helvetica', 11, 'bold'), padx=12, pady=10, cursor='hand2')
         self.settings_btn.pack(fill='x', expand=True)
@@ -225,7 +233,7 @@ class MessagingUI:
         self.contact_area.pack(fill='both', expand=True)
         self.search_var.trace_add("write", lambda *_: self.render_contacts())
 
-                # My Profile section
+        # My Profile section
         self.profile_row = tk.Frame(sidebar, bg=self.palette["sidebar"])
         self.profile_row.pack(side="bottom", fill="x", padx=16, pady=(4, 8), before=self.contact_area)
 
@@ -241,9 +249,12 @@ class MessagingUI:
             cursor="hand2"
         )
 
+        self.deleted_btn = tk.Button(self.profile_row, text="Recently Deleted", command=self.open_deleted_chats,
+                                     relief="flat", cursor="hand2")
+        self.deleted_btn.pack(fill="x", pady=(0, 5))
         self.profile_btn.pack(fill="x")
 
-        self.profile_btn.bind("<Button-1>",lambda event: self.open_profile())
+        self.profile_btn.bind("<Button-1>", lambda event: self.open_profile())
 
         right = tk.Frame(main, bg=BG)
         self.right = right
@@ -256,7 +267,8 @@ class MessagingUI:
         self.chat_title = tk.Label(chat_header, text='Welcome to SYVO', bg=WHITE, fg=INK,
                                    font=('Helvetica', 17, 'bold'))
         self.chat_title.pack(side='left', padx=24)
-        self.chat_hint = tk.Label(chat_header, text='Your messages, your space', bg=WHITE, fg=MUTED, font=('Helvetica', 10))
+        self.chat_hint = tk.Label(chat_header, text='Your messages, your space', bg=WHITE, fg=MUTED,
+                                  font=('Helvetica', 10))
         self.chat_hint.pack(side='right', padx=24)
 
         # Reserve composer space before the expanding message area.
@@ -270,7 +282,7 @@ class MessagingUI:
         self.composer_shell = tk.Canvas(composer_inner, highlightthickness=0, bd=0, height=44)
         self.composer_shell.pack(side="left", fill="x", expand=True)
         self.message = tk.Text(self.composer_shell, font=("Helvetica", 12), height=1, width=12, wrap="word",
-        undo=True,padx=12, pady=10, bd=0,highlightthickness=0)
+                               undo=True, padx=12, pady=10, bd=0, highlightthickness=0)
         self.composer_window = self.composer_shell.create_window(10, 4, anchor="nw", window=self.message)
         self.composer_shell.bind("<Configure>", self.draw_composer)
         self.message.bind("<Configure>", self.draw_composer, add="+")
@@ -292,7 +304,8 @@ class MessagingUI:
         self.send_btn.pack(side="right", fill="y", padx=(10, 0))
         self.send_btn.bind("<Button-1>", lambda event: self.send())
 
-        self.attach_btn = tk.Label(composer_inner, text="＋ Attach", bg=self.accent, fg=WHITE, cursor="hand2", padx=8, pady=10)
+        self.attach_btn = tk.Label(composer_inner, text="＋ Attach", bg=self.accent, fg=WHITE, cursor="hand2", padx=8,
+                                   pady=10)
         self.attach_btn.pack(side="right", padx=5)
         self.attach_btn.bind("<Button-1>", lambda e: self.attach_file())
         self.emoji_btn = tk.Label(composer_inner, text="☺", font=("Helvetica", 18), cursor="hand2", padx=8)
@@ -315,6 +328,7 @@ class MessagingUI:
         self.apply_theme()
         self.root.after(100, self.process_events)
         self.root.protocol('WM_DELETE_WINDOW', self.close)
+        self.root.after(1000, self.sync_avatars)
 
     def load_theme(self):
         """Load saved appearance preferences."""
@@ -329,9 +343,9 @@ class MessagingUI:
 
             saved_accent = data.get("accent", TEAL)
             if (
-                isinstance(saved_accent, str)
-                and len(saved_accent) == 7
-                and saved_accent.startswith("#")
+                    isinstance(saved_accent, str)
+                    and len(saved_accent) == 7
+                    and saved_accent.startswith("#")
             ):
                 int(saved_accent[1:], 16)
                 self.accent = saved_accent
@@ -376,11 +390,13 @@ class MessagingUI:
 
     @staticmethod
     def make_palette(accent):
-        r, g, b = (int(accent[i:i+2], 16) / 255 for i in (1, 3, 5))
+        r, g, b = (int(accent[i:i + 2], 16) / 255 for i in (1, 3, 5))
         h, sat, val = colorsys.rgb_to_hsv(r, g, b)
+
         def hex_hsv(hue, saturation, value):
             rgb = colorsys.hsv_to_rgb(hue, saturation, value)
             return '#' + ''.join(f'{round(c * 255):02X}' for c in rgb)
+
         return {
             'accent': accent,
             'sidebar': hex_hsv(h, min(.60, max(.35, sat * .65)), .17),
@@ -399,12 +415,10 @@ class MessagingUI:
         self.send_btn.configure(bg=self.accent, fg="#FFFFFF")
         self.attach_btn.configure(bg=self.accent, fg="#FFFFFF")
 
-
         self.logo.configure(bg=p["header"], fg=p["text"])
         self.username_label.configure(bg=p["header"], fg=p["secondary_text"])
         self.server_label.configure(bg=p["header"], fg=p["secondary_text"])
         self.status.configure(bg=p["header"], fg=p["accent"] if self.connected else p["secondary_text"])
-
 
         # Midnight Blue headers and message composer
         self.header.configure(bg=p["header"])
@@ -426,13 +440,14 @@ class MessagingUI:
         self.sidebar_help.configure(bg=p["sidebar"], fg=p["secondary_text"])
         self.theme_row.configure(bg=p['sidebar'])
         self.theme_label.configure(
-        bg=p["sidebar"],fg=p["secondary_text"], text="PERSONALIZATION")
+            bg=p["sidebar"], fg=p["secondary_text"], text="PERSONALIZATION")
         self.settings_btn.configure(bg=p["sidebar_alt"], fg=p["text"])
         self.find_people_btn.configure(bg=p["sidebar_alt"], fg=p["text"])
-        self.create_group_btn.configure(bg=p["sidebar_alt"],fg=p["text"])
-        self.privacy_btn.configure(bg=p["sidebar_alt"],fg=p["text"])
+        self.create_group_btn.configure(bg=p["sidebar_alt"], fg=p["text"])
+        self.privacy_btn.configure(bg=p["sidebar_alt"], fg=p["text"])
         # Update My Profile colors when switching themes
         self.profile_row.configure(bg=p["sidebar"])
+        self.deleted_btn.configure(bg=p["sidebar_alt"], fg=p["text"])
         self.profile_btn.configure(
             bg=p["sidebar_alt"],
             fg=p["text"]
@@ -445,12 +460,12 @@ class MessagingUI:
         self.message_area.configure(bg=p['chat'])
 
         input_bg = (
-    "#E8EEF5" if self.theme_name == "midnight_light" else "#233A55")
+            "#E8EEF5" if self.theme_name == "midnight_light" else "#233A55")
 
         self.message.configure(
-            bg=input_bg,fg=p["text"],
+            bg=input_bg, fg=p["text"],
             insertbackground=p["text"], highlightthickness=0, bd=0, relief="flat")
-       
+
         self.search_label.configure(bg=p['sidebar'], fg=p['secondary_text'])
         self.search_entry.configure(bg=p['sidebar_alt'], fg=p['text'], insertbackground=p['text'])
         self.emoji_btn.configure(bg=p['header'], fg=p['text'])
@@ -460,13 +475,13 @@ class MessagingUI:
 
         for entry in (self.username, self.host):
             entry.configure(
-            bg=p["input"],
-            fg=p["text"],
-            insertbackground=p["text"],
-            disabledforeground=p["secondary_text"],
-            highlightthickness=0,
-            bd=0
-        )
+                bg=p["input"],
+                fg=p["text"],
+                insertbackground=p["text"],
+                disabledforeground=p["secondary_text"],
+                highlightthickness=0,
+                bd=0
+            )
 
         self.connect_btn.configure(highlightthickness=0, bd=0, relief='flat')
         self.send_btn.configure(highlightthickness=0, bd=0, relief='flat')
@@ -493,8 +508,7 @@ class MessagingUI:
         # Refresh the interface
         self.apply_theme()
         self.save_theme()
-    
-    
+
     def refresh_online_users(self):
         """Request the latest connected users from the server."""
         if self.client and self.connected:
@@ -503,9 +517,7 @@ class MessagingUI:
             messagebox.showwarning(
                 "Not connected",
                 "Connect to SYVO before refreshing users."
-        )
-
-
+            )
 
     def start_discovered_conversation(self, username):
         """Start a conversation with a discovered user."""
@@ -520,8 +532,6 @@ class MessagingUI:
             window = self.find_people_list.winfo_toplevel()
             if window.winfo_exists():
                 window.destroy()
-
-
 
     def update_find_people_list(self):
         """Refresh the displayed online users."""
@@ -545,7 +555,6 @@ class MessagingUI:
             ).pack(pady=30)
         else:
             for username in self.online_users:
-                
                 user_btn = tk.Label(
                     self.find_people_list,
                     text="●  " + username + "    →",
@@ -558,12 +567,8 @@ class MessagingUI:
                     cursor="hand2")
                 user_btn.pack(fill="x", pady=5)
 
-                user_btn.bind("<Button-1>",lambda event, name=username:
+                user_btn.bind("<Button-1>", lambda event, name=username:
                 self.start_discovered_conversation(name))
-
-
-
-
 
     def open_find_people(self):
         """Open the SYVO user discovery window."""
@@ -593,9 +598,8 @@ class MessagingUI:
             font=("Helvetica", 11)
         ).pack(anchor="w", padx=24)
 
-
         # Request an updated online users list
-        
+
         # Refresh Users button (macOS-compatible)
         refresh_btn = tk.Label(
             window,
@@ -615,9 +619,8 @@ class MessagingUI:
             lambda event: self.refresh_online_users()
         )
 
-
         # Display currently connected users
-        
+
         # Container for the online users list
         self.find_people_list = tk.Frame(
             window,
@@ -627,9 +630,6 @@ class MessagingUI:
 
         self.update_find_people_list()
 
-
-
-    
     def open_privacy_settings(self):
         """Open SYVO's privacy settings window."""
 
@@ -658,12 +658,9 @@ class MessagingUI:
         )
         description.pack(anchor="w", padx=24, pady=(0, 20))
 
-
         # Discovery visibility setting
         self.discovery_var = tk.BooleanVar(value=self.discovery_visible)
 
-
-        
         def update_discovery_setting():
             """Send the discovery preference to the server."""
             if not self.client or not self.connected:
@@ -677,8 +674,6 @@ class MessagingUI:
             visible = self.discovery_var.get()
             self.client.set_discovery(visible)
             print("SYVO Discovery change requested:", visible)
-
-
 
         discovery_toggle = tk.Checkbutton(
             window,
@@ -706,10 +701,6 @@ class MessagingUI:
         )
         privacy_note.pack(anchor="w", padx=24, pady=(0, 15))
 
-
-
-
-
     def open_profile(self):
         """Open one profile window at a time."""
 
@@ -729,7 +720,6 @@ class MessagingUI:
             accent=self.accent
         )
 
-        
     def open_settings(self):
         """Independent, local appearance settings; networking is unchanged."""
         if getattr(self, '_settings_window', None) is not None:
@@ -747,10 +737,11 @@ class MessagingUI:
         window.minsize(480, 620)
         window.configure(bg=WHITE)
         window.transient(self.root)
-        tk.Label(window, text='Appearance', font=('Helvetica', 21, 'bold'), bg=WHITE, fg=INK).pack(anchor='w', padx=26, pady=(25, 4))
+        tk.Label(window, text='Appearance', font=('Helvetica', 21, 'bold'), bg=WHITE, fg=INK).pack(anchor='w', padx=26,
+                                                                                                   pady=(25, 4))
         tk.Label(window, text='Make SYVO feel like yours. Changes apply instantly.', bg=WHITE,
                  fg=MUTED, font=('Helvetica', 11)).pack(anchor='w', padx=26, pady=(0, 20))
-        
+
         # SYVO appearance mode selector
         mode_frame = tk.Frame(window, bg=WHITE)
         mode_frame.pack(fill="x", padx=26, pady=(0, 15))
@@ -782,8 +773,6 @@ class MessagingUI:
                 font=("Helvetica", 11)
             ).pack(side="left", padx=(0, 20))
 
-
-
         tk.Label(window, text='CHOOSE A THEME', bg=WHITE, fg=MUTED,
                  font=('Helvetica', 10, 'bold')).pack(anchor='w', padx=26, pady=(0, 8))
         colors = [('Ocean', '#087F82'), ('Midnight', '#2563EB'),
@@ -798,6 +787,7 @@ class MessagingUI:
         sample.pack(anchor='e', padx=15, pady=8)
         selected_label = tk.Label(window, text='', bg=WHITE, fg=MUTED, font=('Helvetica', 10))
         selected_label.pack(side='bottom', anchor='w', padx=26)
+
         def refresh_preview():
             preview.configure(bg=self.palette['chat'])
             for child in preview.winfo_children():
@@ -805,6 +795,7 @@ class MessagingUI:
                     child.configure(bg=self.palette['chat'])
             sample.configure(bg=self.accent)
             selected_label.configure(text='Current accent: ' + self.accent.upper())
+
         grid = tk.Frame(window, bg=WHITE)
         grid.pack(fill='x', padx=22)
         theme_tiles = []
@@ -846,7 +837,6 @@ class MessagingUI:
         custom_btn.bind('<space>', lambda event: custom())
         refresh_preview()
         update_selection()
-
 
     def add_group_participant(self):
         """Add a username to the temporary group list."""
@@ -1015,7 +1005,7 @@ class MessagingUI:
             fg=self.palette["text"]
         ).pack(pady=(0, 20))
 
-                # SYVO Group Chats — Step 9C.3
+        # SYVO Group Chats — Step 9C.3
         tk.Label(
             self.group_window,
             text="Group Name",
@@ -1075,18 +1065,18 @@ class MessagingUI:
 
         # Participant username input
         self.group_participant_entry = tk.Entry(
-        participant_frame,
-        textvariable=self.group_participant_var,
-        font=("Helvetica", 13),
-        bg=self.palette["sidebar_alt"],
-        fg=self.palette["text"],
-        insertbackground=self.palette["text"],
-        relief="flat",
-        bd=0,
-        highlightthickness=1,
-        highlightbackground=self.palette["text"],
-        highlightcolor=self.palette["text"]
-    )
+            participant_frame,
+            textvariable=self.group_participant_var,
+            font=("Helvetica", 13),
+            bg=self.palette["sidebar_alt"],
+            fg=self.palette["text"],
+            insertbackground=self.palette["text"],
+            relief="flat",
+            bd=0,
+            highlightthickness=1,
+            highlightbackground=self.palette["text"],
+            highlightcolor=self.palette["text"]
+        )
 
         self.group_participant_entry.pack(
             side="left",
@@ -1097,15 +1087,15 @@ class MessagingUI:
 
         # Add participant button
         self.group_add_btn = tk.Label(
-        participant_frame,
-        text="+ Add",
-        font=("Helvetica", 11, "bold"),
-        bg=self.palette["text"],
-        fg=self.palette["sidebar_alt"],
-        padx=14,
-        pady=8,
-        relief="flat",
-        cursor="hand2"
+            participant_frame,
+            text="+ Add",
+            font=("Helvetica", 11, "bold"),
+            bg=self.palette["text"],
+            fg=self.palette["sidebar_alt"],
+            padx=14,
+            pady=8,
+            relief="flat",
+            cursor="hand2"
         )
 
         self.group_add_btn.pack(
@@ -1115,16 +1105,16 @@ class MessagingUI:
         )
 
         self.group_add_btn.bind(
-        "<Button-1>",
-        lambda event: self.add_group_participant()
+            "<Button-1>",
+            lambda event: self.add_group_participant()
         )
 
         self.group_participant_entry.bind(
-        "<Return>",
-        lambda event: self.add_group_participant()
-    )
-        
-            # Selected participants heading
+            "<Return>",
+            lambda event: self.add_group_participant()
+        )
+
+        # Selected participants heading
         self.group_members_label = tk.Label(
             self.group_window,
             text="Participants (0/19)",
@@ -1209,7 +1199,6 @@ class MessagingUI:
             lambda event: self.submit_group_creation()
         )
 
-
     def new_conversation(self):
         peer = self.recipient.get().strip()
         if not peer:
@@ -1217,6 +1206,7 @@ class MessagingUI:
         if peer == self.me and self.me:
             messagebox.showwarning('Invalid recipient', 'Choose a different username')
             return
+        self.restore_chat(peer, select=False)
         if peer not in self.history:
             self.history[peer] = []
             self.contacts.insert(0, peer)
@@ -1226,6 +1216,90 @@ class MessagingUI:
         self.render_contacts()
         self.render_chat()
         self.message.focus_set()
+
+    def avatar_image(self, username, size):
+        """Return a cached circular profile picture, or None for initials."""
+        group = self.groups.get(username)
+        data = group.get('avatar', '') if group else self.avatars.get(username)
+        if not data and group is not None:
+            key = (username, size)
+            if key not in self.avatar_images:
+                image = Image.new('RGBA', (96, 96), (0, 0, 0, 0))
+                draw = ImageDraw.Draw(image)
+                draw.ellipse((0, 0, 95, 95), fill=self.accent)
+                for x, y in ((32, 34), (64, 34)):
+                    draw.ellipse((x - 10, y - 10, x + 10, y + 10), fill='white')
+                    draw.rounded_rectangle((x - 16, y + 13, x + 16, y + 38), radius=10, fill='white')
+                self.avatar_images[key] = ImageTk.PhotoImage(image.resize((size, size), Image.Resampling.LANCZOS),
+                                                             master=self.root)
+            return self.avatar_images[key]
+        if not data:
+            return None
+        key = (username, size)
+        if key not in self.avatar_images:
+            try:
+                with Image.open(io.BytesIO(base64.b64decode(data, validate=True))) as source:
+                    if source.size != (96, 96):
+                        return None
+                    image = source.convert('RGBA').resize((size, size), Image.Resampling.LANCZOS)
+                mask = Image.new('L', (size, size), 0)
+                ImageDraw.Draw(mask).ellipse((0, 0, size - 1, size - 1), fill=255)
+                image.putalpha(mask)
+                self.avatar_images[key] = ImageTk.PhotoImage(image, master=self.root)
+            except (OSError, ValueError):
+                return None
+        return self.avatar_images[key]
+
+    def make_message_avatar(self, row, username, bg):
+        avatar = tk.Canvas(row, width=30, height=30, bg=bg, highlightthickness=0, bd=0)
+        photo = self.avatar_image(username, 28)
+        if photo is not None:
+            avatar.create_image(15, 15, image=photo)
+            avatar.photo = photo
+        else:
+            avatar.create_oval(1, 1, 29, 29, fill=self.accent, outline='')
+            avatar.create_text(15, 15, text=username[:1].upper(), fill=WHITE)
+        avatar.pack(side='left', anchor='n', padx=(0, 7))
+
+    def update_account_avatar(self):
+        photo = self.avatar_image(self.me, 32) if self.connected else None
+        self.status.configure(image=photo or '', compound='left')
+        self.status.photo = photo
+
+    def sync_avatars(self):
+        """Publish local avatar changes and request pictures for known contacts."""
+        try:
+            if not self.connected or self.client is None or not self.me:
+                return
+            key = hashlib.sha256(self.me.encode('utf-8')).hexdigest()
+            path = Path.home() / '.syvo_profiles' / key / 'avatar.png'
+            try:
+                stat = path.stat()
+                signature = (stat.st_mtime_ns, stat.st_size)
+            except FileNotFoundError:
+                signature = None
+            if not self.avatar_uploaded or signature != self.local_avatar_signature:
+                data = ''
+                if signature is not None:
+                    with Image.open(path) as source:
+                        image = ImageOps.fit(source.convert('RGB'), (96, 96), Image.Resampling.LANCZOS)
+                    buffer = io.BytesIO()
+                    image.save(buffer, format='PNG')
+                    data = base64.b64encode(buffer.getvalue()).decode('ascii')
+                self.client.action('set_avatar', data=data)
+                self.local_avatar_signature = signature
+                self.avatar_uploaded = True
+            peers = {p for p in self.contacts if p not in self.groups and not p.startswith('group:')}
+            for group in self.groups.values():
+                peers.update(group.get('members', []))
+            for username in peers - {self.me}:
+                current = self.avatars.get(username, '')
+                self.client.action('get_avatar', username=username,
+                                   version=hashlib.sha256(current.encode('ascii')).hexdigest())
+        except (OSError, ValueError):
+            pass
+        finally:
+            self.root.after(2000, self.sync_avatars)
 
     def render_contacts(self):
         for child in self.contact_area.winfo_children():
@@ -1244,23 +1318,119 @@ class MessagingUI:
             row.pack(fill='x', pady=2, padx=8)
             row.pack_propagate(False)
             avatar = tk.Canvas(row, width=38, height=38, bg=bg, highlightthickness=0, bd=0, cursor="hand2")
-            avatar.create_oval(1, 1, 37, 37, fill=self.accent, outline="")
-            avatar.create_text(19, 19, text="G" if peer in self.groups else peer[:1].upper(), fill=WHITE, font=("Helvetica", 13, "bold"))
+            photo = self.avatar_image(peer, 36)
+            if photo is not None:
+                avatar.create_image(19, 19, image=photo)
+                avatar.photo = photo
+            else:
+                avatar.create_oval(1, 1, 37, 37, fill=self.accent, outline="")
+                avatar.create_text(19, 19, text="G" if peer in self.groups else peer[:1].upper(), fill=WHITE,
+                                   font=("Helvetica", 13, "bold"))
             avatar.pack(side='left', padx=(9, 8), pady=8)
             count = self.unread.get(peer, 0)
             if count:
-                badge = tk.Label(row, text=str(min(count, 99)) + ("+" if count > 99 else ""), bg=self.accent, fg=WHITE, padx=5, pady=2, font=("Helvetica", 9, "bold"))
+                badge = tk.Label(row, text=str(min(count, 99)) + ("+" if count > 99 else ""), bg=self.accent, fg=WHITE,
+                                 padx=5, pady=2, font=("Helvetica", 9, "bold"))
                 badge.pack(side="right", padx=5)
                 badge.bind("<Button-1>", lambda e, p=peer: self.select_contact(p))
+            menu_btn = tk.Label(row, text="⋮", bg=bg, fg=name_color, cursor="hand2", padx=6,
+                                font=("Helvetica", 14, "bold"))
+            menu_btn.pack(side="right")
+            menu_btn.bind("<Button-1>", lambda e, p=peer: self.conversation_menu(e, p))
             details = tk.Frame(row, bg=bg)
             details.pack(side='left', fill='both', expand=True, pady=9)
-            name = tk.Label(details, text=self.groups.get(peer, {}).get("name", peer), bg=bg, fg=name_color, font=('Helvetica', 12, 'bold'), anchor='w')
+            name = tk.Label(details, text=self.groups.get(peer, {}).get("name", peer), bg=bg, fg=name_color,
+                            font=('Helvetica', 12, 'bold'), anchor='w')
             name.pack(fill='x')
             preview = self.history[peer][-1]['text'] if self.history[peer] else 'Start a conversation'
             label = tk.Label(details, text=preview[:26], bg=bg, fg=preview_color, font=('Helvetica', 10), anchor='w')
             label.pack(fill='x')
             for widget in (row, avatar, details, name, label):
                 widget.bind('<Button-1>', lambda e, p=peer: self.select_contact(p))
+                widget.bind('<Button-3>', lambda e, p=peer: self.conversation_menu(e, p))
+
+    def conversation_menu(self, event, peer):
+        menu = tk.Menu(self.root, tearoff=False)
+        menu.add_command(label="Mark as read", command=lambda: self.select_contact(peer))
+        menu.add_command(label="Delete conversation", command=lambda: self.delete_chat(peer))
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+
+    def delete_chat(self, peer):
+        if peer not in self.history:
+            return
+        name = self.groups.get(peer, {}).get('name', peer)
+        if not messagebox.askyesno('Delete conversation',
+                                   f'Move {name} to Recently Deleted? This only affects your chat list.',
+                                   parent=self.root):
+            return
+        self.deleted_chats[peer] = {'name': name, 'messages': self.history.pop(peer),
+                                    'unread': self.unread.pop(peer, 0)}
+        if peer in self.contacts:
+            self.contacts.remove(peer)
+        if self.active == peer:
+            self.active = None
+            self.message.delete('1.0', 'end')
+        self.render_contacts()
+        self.render_chat()
+
+    def restore_chat(self, peer, select=True):
+        record = self.deleted_chats.pop(peer, None)
+        if record is None:
+            return
+        self.history[peer] = record['messages'] + self.history.get(peer, [])
+        if peer not in self.contacts:
+            self.contacts.insert(0, peer)
+        if record['unread']:
+            self.unread[peer] = self.unread.get(peer, 0) + record['unread']
+        if select:
+            self.select_contact(peer)
+
+    def open_deleted_chats(self):
+        window = tk.Toplevel(self.root)
+        window.title('SYVO • Recently Deleted')
+        window.geometry('460x420')
+        window.transient(self.root)
+        p = self.palette
+        window.configure(bg=p['background'])
+        tk.Label(window, text='Recently Deleted', bg=p['background'], fg=p['text'],
+                 font=('Helvetica', 20, 'bold')).pack(pady=12)
+        tk.Label(window, text='Deleted chats are recoverable during this session.', bg=p['background'],
+                 fg=p['secondary_text'], wraplength=400).pack(pady=4)
+        listing = tk.Listbox(window, bg=p['input'], fg=p['text'], exportselection=False)
+        listing.pack(fill='both', expand=True, padx=18, pady=12)
+        keys = []
+
+        def refresh():
+            keys[:] = reversed(list(self.deleted_chats))
+            listing.delete(0, 'end')
+            for peer in keys:
+                record = self.deleted_chats[peer]
+                listing.insert('end', f"{record['name']}  •  {len(record['messages'])} messages")
+
+        def selected():
+            selection = listing.curselection()
+            return keys[selection[0]] if selection and selection[0] < len(keys) else None
+
+        def restore():
+            peer = selected()
+            if peer in self.deleted_chats:
+                self.restore_chat(peer)
+                refresh()
+
+        def purge():
+            peer = selected()
+            if peer in self.deleted_chats and messagebox.askyesno('Permanently delete',
+                                                                  'Remove this local chat history permanently?',
+                                                                  parent=window):
+                self.deleted_chats.pop(peer, None)
+                refresh()
+
+        tk.Button(window, text='Restore', command=restore).pack(fill='x', padx=18, pady=3)
+        tk.Button(window, text='Delete Permanently', command=purge).pack(fill='x', padx=18, pady=(3, 12))
+        refresh()
 
     def select_contact(self, peer):
         self.active = peer
@@ -1272,7 +1442,8 @@ class MessagingUI:
         if peer not in self.history:
             self.history[peer] = []
             self.contacts.insert(0, peer)
-        self.history[peer].append({'sender': sender, 'text': text, 'date': datetime.now().date().isoformat(), 'time': datetime.now().strftime('%I:%M %p').lstrip('0')})
+        self.history[peer].append({'sender': sender, 'text': text, 'date': datetime.now().date().isoformat(),
+                                   'time': datetime.now().strftime('%I:%M %p').lstrip('0')})
         self.render_contacts()
         if self.active == peer:
             self.render_chat()
@@ -1282,7 +1453,7 @@ class MessagingUI:
             child.destroy()
         chat_bg = self.palette['chat']
         if not self.active:
-            self.chat_title.configure(text='Welcome to SYVO')
+            self.chat_title.configure(text='Welcome to SYVO', image='')
             self.chat_hint.configure(text='Your messages, your space')
             tk.Label(self.message_area, text='✦', bg=chat_bg, fg=self.accent,
                      font=('Helvetica', 34, 'bold')).pack(pady=(78, 8))
@@ -1291,12 +1462,16 @@ class MessagingUI:
             tk.Label(self.message_area, text='Start a conversation using the sidebar, or choose an existing chat.',
                      bg=chat_bg, fg=self.palette["secondary_text"], font=('Helvetica', 11), wraplength=440).pack()
             return
-        
-        
-        self.chat_title.configure(text='◉  ' + self.groups.get(self.active, {}).get('name', self.active))
+
+        photo = self.avatar_image(self.active, 36)
+        self.chat_title.configure(
+            text=('' if photo else '◉  ') + self.groups.get(self.active, {}).get('name', self.active),
+            image=photo or '', compound='left', padx=6)
+        self.chat_title.photo = photo
 
         if self.active in self.groups:
-            self.chat_hint.configure(text=f"{len(self.groups[self.active]['members'])} members · click title to manage", fg=self.palette['secondary_text'])
+            self.chat_hint.configure(text=f"{len(self.groups[self.active]['members'])} members · click title to manage",
+                                     fg=self.palette['secondary_text'])
         elif self.active in self.presence_users:
             self.chat_hint.configure(
                 text="● Online",
@@ -1308,7 +1483,6 @@ class MessagingUI:
                 fg=self.palette["secondary_text"]
             )
 
-
         items = self.history[self.active]
         if not items:
             tk.Label(self.message_area, text='Say hello 👋', bg=chat_bg, fg=self.palette["secondary_text"],
@@ -1318,18 +1492,21 @@ class MessagingUI:
             day = msg.get('date')
             if day and day != previous_date:
                 caption = 'Today' if day == datetime.now().date().isoformat() else day
-                tk.Label(self.message_area, text='────  ' + caption + '  ────', bg=chat_bg, fg=self.palette['secondary_text'], font=('Helvetica', 10)).pack(pady=(12, 3))
+                tk.Label(self.message_area, text='────  ' + caption + '  ────', bg=chat_bg,
+                         fg=self.palette['secondary_text'], font=('Helvetica', 10)).pack(pady=(12, 3))
                 previous_date = day
             mine = msg['sender'] == 'me'
             changed = i == 0 or items[i - 1]['sender'] != msg['sender']
             row = tk.Frame(self.message_area, bg=chat_bg)
             row.pack(fill='x', padx=22, pady=(19 if changed else 5, 2))
-            
+
+            if not mine:
+                self.make_message_avatar(row, msg['sender'], chat_bg)
             content = tk.Frame(row, bg=chat_bg)
             content.pack(side="right" if mine else "left")
             bubble = MessageBubble(content, text=msg["text"],
-            background=self.palette["outgoing"] if mine else self.palette["incoming"],
-            foreground="#FFFFFF" if mine else self.palette["text"],font=("Helvetica", 12))
+                                   background=self.palette["outgoing"] if mine else self.palette["incoming"],
+                                   foreground="#FFFFFF" if mine else self.palette["text"], font=("Helvetica", 12))
 
             bubble.pack(anchor='e' if mine else 'w')
             attachment = msg.get('attachment')
@@ -1340,26 +1517,36 @@ class MessagingUI:
             if True:
                 meta = tk.Frame(self.message_area, bg=chat_bg)
                 meta.pack(fill='x', padx=25)
-                tk.Label(meta, text=('You' if mine else msg['sender']) + '  ·  ' + msg['time'] + self.message_status(msg),
-                         bg=chat_bg, fg=self.palette["secondary_text"], font=('Helvetica', 9)).pack(side='right' if mine else 'left')
+                tk.Label(meta,
+                         text=('You' if mine else msg['sender']) + '  ·  ' + msg['time'] + self.message_status(msg),
+                         bg=chat_bg, fg=self.palette["secondary_text"], font=('Helvetica', 9)).pack(
+                    side='right' if mine else 'left')
             if msg.get('id'):
                 actions = tk.Frame(content, bg=chat_bg)
                 actions.pack(anchor='e' if mine else 'w')
                 controls = tk.Frame(actions, bg=chat_bg)
                 controls.pack(side='left')
-                for label, callback in [('☺ React', lambda m=msg: self.react_message(m))] + ([('✎ Edit', lambda m=msg: self.edit_message(m))] if mine and not msg.get('attachment') else []) + ([('↓ Save', lambda m=msg: self.save_attachment(m))] if msg.get('attachment') else []):
-                    control = tk.Label(controls, text=label, bg=chat_bg, fg=self.palette['text'], cursor='hand2', padx=6)
-                    control.pack(side='left')
-                    control.bind('<Button-1>', lambda e, cb=callback: cb())
+                for label, callback in [('☺ React', lambda m=msg: self.react_message(m))] + (
+                [('✎ Edit', lambda m=msg: self.edit_message(m))] if mine and not msg.get('attachment') else []) + (
+                                       [('↓ Save', lambda m=msg: self.save_attachment(m))] if msg.get(
+                                               'attachment') else []):
+                    if label == '↓ Save':
+                        control = tk.Button(controls, text=label, command=callback,
+                                            bg=chat_bg, fg=self.palette['text'],
+                                            activebackground=chat_bg, activeforeground=self.palette['text'],
+                                            cursor='hand2', padx=6, relief='flat')
+                        control.pack(side='left')
+                    else:
+                        control = tk.Label(controls, text=label, bg=chat_bg, fg=self.palette['text'], cursor='hand2',
+                                           padx=6)
+                        control.pack(side='left')
+                        control.bind('<Button-1>', lambda e, cb=callback: cb())
                 if msg.get('reactions'):
-                    tk.Label(actions, text='  '.join(f'{k} {v}' for k,v in Counter(msg['reactions'].values()).items()), bg=chat_bg, fg=self.palette['text']).pack(side='left')
-                self.install_hover(content, controls)
-                if not mine and msg['id'] not in self.read_sent and self.connected:
-                    try:
-                        self.client.action('read', id=msg['id'])
-                        self.read_sent.add(msg['id'])
-                    except OSError:
-                        pass
+                    tk.Label(actions, text='  '.join(f'{k} {v}' for k, v in Counter(msg['reactions'].values()).items()),
+                             bg=chat_bg, fg=self.palette['text']).pack(side='left')
+                # Keep attachment actions visible so Save is always clickable.
+                if not attachment:
+                    self.install_hover(content, controls)
         self.root.after_idle(lambda: self.canvas.yview_moveto(1.0))
 
     def draw_composer(self, event=None):
@@ -1368,11 +1555,12 @@ class MessagingUI:
         h = max(36, self.message.winfo_reqheight() + 8)
         if int(shell.cget('height')) != h:
             shell.configure(height=h)
-        shell.itemconfigure(self.composer_window, width=max(4, w-20))
+        shell.itemconfigure(self.composer_window, width=max(4, w - 20))
         shell.delete('rounded')
-        r = min(15, w/2, h/2)
-        points = [r,0,w-r,0,w,0,w,r,w,h-r,w,h,w-r,h,r,h,0,h,0,h-r,0,r,0,0]
-        shell.create_polygon(points, smooth=True, splinesteps=24, fill=self.message.cget('bg'), outline='', tags='rounded')
+        r = min(15, w / 2, h / 2)
+        points = [r, 0, w - r, 0, w, 0, w, r, w, h - r, w, h, w - r, h, r, h, 0, h, 0, h - r, 0, r, 0, 0]
+        shell.create_polygon(points, smooth=True, splinesteps=24, fill=self.message.cget('bg'), outline='',
+                             tags='rounded')
         shell.tag_lower('rounded')
 
     def install_hover(self, content, controls):
@@ -1381,21 +1569,26 @@ class MessagingUI:
         controls.configure(width=controls.winfo_reqwidth(), height=controls.winfo_reqheight())
         controls.pack_propagate(False)
         children = controls.winfo_children()
+
         def reveal(event=None):
             for child in children:
                 if child.winfo_exists(): child.pack(side='left')
+
         def hide():
             if not content.winfo_exists(): return
             x, y = content.winfo_pointerxy()
-            if content.winfo_rootx() <= x < content.winfo_rootx()+content.winfo_width() and content.winfo_rooty() <= y < content.winfo_rooty()+content.winfo_height(): return
+            if content.winfo_rootx() <= x < content.winfo_rootx() + content.winfo_width() and content.winfo_rooty() <= y < content.winfo_rooty() + content.winfo_height(): return
             for child in children:
                 if child.winfo_exists(): child.pack_forget()
+
         def leave(event=None):
             content.after(80, hide)
+
         def bind_tree(widget):
             widget.bind('<Enter>', reveal, add='+')
             widget.bind('<Leave>', leave, add='+')
             for child in widget.winfo_children(): bind_tree(child)
+
         bind_tree(content)
         for child in children: child.pack_forget()
         # Right-click provides an alternative to hover.
@@ -1404,19 +1597,24 @@ class MessagingUI:
     def open_emoji_picker(self):
         existing = getattr(self, 'emoji_window', None)
         if existing is not None and existing.winfo_exists():
-            existing.lift(); return
+            existing.lift();
+            return
         win = tk.Toplevel(self.root)
         self.emoji_window = win
         win.title('SYVO • Emoji')
         win.transient(self.root)
         win.configure(bg=self.palette['header'])
         emojis = '😀 😃 😂 🥹 😊 😍 😎 🤔 😭 😅 🙃 😴 😮 😬 😤 ❤️ 💙 💜 👍 👎 🙌 👏 🤝 👋 🎉 ✨ 🔥 💯 ✅ 🚀 🐶 🌙'.split()
+
         def choose(value):
             self.message.insert('insert', value)
             win.destroy()
             self.message.focus_set()
+
         for i, value in enumerate(emojis):
-            tk.Button(win, text=value, font=('Helvetica', 20), bg=self.palette['input'], fg=self.palette['text'], command=lambda v=value: choose(v), relief='flat').grid(row=i//8, column=i%8, padx=2, pady=2, sticky='nsew')
+            tk.Button(win, text=value, font=('Helvetica', 20), bg=self.palette['input'], fg=self.palette['text'],
+                      command=lambda v=value: choose(v), relief='flat').grid(row=i // 8, column=i % 8, padx=2, pady=2,
+                                                                             sticky='nsew')
         win.bind('<Escape>', lambda e: win.destroy())
 
     def show_image_preview(self, row, attachment, mine):
@@ -1450,6 +1648,8 @@ class MessagingUI:
             self.client = MessagingClient(self.host.get().strip(), 5050, name, self.events.put)
             self.me = name
             self.connected = True
+            self.avatar_uploaded = False
+            self.local_avatar_signature = None
             self.client.request_users()
             self.username.configure(state='disabled')
             self.host.configure(state='disabled')
@@ -1459,16 +1659,14 @@ class MessagingUI:
             self.status.configure(text=f'● Connected as {name}', fg=self.accent)
         except OSError as exc:
             messagebox.showerror('Connection failed', str(exc))
-    
+
     def on_message_enter(self, event):
         if event.state & 0x0001:
             return None  # Shift+Enter inserts a newline
 
         self.send()
         return "break"
-    
 
-    
     def resize_composer(self, event=None):
         """Resize to 1–4 displayed lines, including automatic word wrapping."""
         if not self.message.winfo_exists():
@@ -1487,7 +1685,6 @@ class MessagingUI:
         if self.message.edit_modified():
             self.message.edit_modified(False)
             self.message.after_idle(self.resize_composer)
-
 
     def send(self):
         if not self.client or not self.connected:
@@ -1513,49 +1710,76 @@ class MessagingUI:
                 kind = event.get('type')
                 if kind == 'message':
                     sender = event.get('from', 'Unknown')
-                    peer = 'group:' + event['group_id'] if event.get('group_id') else (event.get('to') if sender == self.me else sender)
+                    peer = 'group:' + event['group_id'] if event.get('group_id') else (
+                        event.get('to') if sender == self.me else sender)
+                    was_deleted = peer in self.deleted_chats
+                    self.restore_chat(peer, select=False)
                     if peer not in self.history:
                         self.history[peer] = []
                         self.contacts.insert(0, peer)
                     attachment = event.get('attachment')
                     text = event.get('text', '') + (('\n📎 ' + attachment['name']) if attachment else '')
-                    msg = {'sender': 'me' if sender == self.me else sender, 'text': text.strip(), 'date': datetime.now().date().isoformat(), 'time': datetime.now().strftime('%I:%M %p'), 'id': event.get('id'), 'attachment': attachment}
+                    msg = {'sender': 'me' if sender == self.me else sender, 'text': text.strip(),
+                           'date': datetime.now().date().isoformat(), 'time': datetime.now().strftime('%I:%M %p'),
+                           'id': event.get('id'), 'attachment': attachment}
                     self.history[peer].append(msg)
                     if sender != self.me and msg['id']:
-                        try: self.client.action('delivered', id=msg['id'])
-                        except OSError: pass
-                    if self.active is None: self.active = peer
+                        try:
+                            self.client.action('delivered', id=msg['id'])
+                        except OSError:
+                            pass
+                    if self.active is None and not was_deleted: self.active = peer
                     if sender != self.me and self.active != peer:
                         self.unread[peer] = self.unread.get(peer, 0) + 1
                     self.render_contacts()
                     if self.active == peer: self.render_chat()
+                elif kind == 'avatar':
+                    username = event.get('username')
+                    data = event.get('data', '')
+                    if isinstance(username, str) and isinstance(data, str):
+                        if self.avatars.get(username, '') != data:
+                            self.avatars[username] = data
+                            self.avatar_images = {k: v for k, v in self.avatar_images.items() if k[0] != username}
+                            self.update_account_avatar()
+                            self.render_contacts()
+                            self.render_chat()
                 elif kind == 'group_created':
                     peer = 'group:' + event['group_id']
                     new = peer not in self.groups
+                    self.avatar_images = {k: v for k, v in self.avatar_images.items() if k[0] != peer}
                     self.groups[peer] = event
-                    if peer not in self.history:
+                    if peer not in self.history and peer not in self.deleted_chats:
                         self.history[peer] = []
                         self.contacts.insert(0, peer)
                     if new and event.get('owner') == self.me:
                         self.active = peer
                         window = getattr(self, 'group_window', None)
                         if window is not None and window.winfo_exists(): window.destroy()
-                    self.render_contacts(); self.render_chat()
+                    self.render_contacts();
+                    self.render_chat()
                 elif kind == 'group_removed':
                     peer = 'group:' + event['group_id']
                     self.unread.pop(peer, None)
-                    self.groups.pop(peer, None); self.history.pop(peer, None)
+                    self.avatar_images = {k: v for k, v in self.avatar_images.items() if k[0] != peer}
+                    self.groups.pop(peer, None);
+                    self.history.pop(peer, None)
+                    self.deleted_chats.pop(peer, None)
                     if peer in self.contacts: self.contacts.remove(peer)
                     if self.active == peer: self.active = None
-                    self.render_contacts(); self.render_chat()
+                    self.render_contacts();
+                    self.render_chat()
                 elif kind in ('receipt', 'edit', 'react'):
-                    for items in self.history.values():
+                    for items in list(self.history.values()) + [r['messages'] for r in self.deleted_chats.values()]:
                         for msg in items:
                             if msg.get('id') == event.get('id'):
-                                if kind == 'receipt': msg.update({k:event[k] for k in ('delivered','read','total')})
-                                elif kind == 'edit': msg.update(text=event['text'], edited=True)
-                                else: msg['reactions'] = event['reactions']
-                    self.render_contacts(); self.render_chat()
+                                if kind == 'receipt':
+                                    msg.update({k: event[k] for k in ('delivered', 'read', 'total')})
+                                elif kind == 'edit':
+                                    msg.update(text=event['text'], edited=True)
+                                else:
+                                    msg['reactions'] = event['reactions']
+                    self.render_contacts();
+                    self.render_chat()
                 elif kind == 'error':
                     messagebox.showwarning('SYVO', event.get('text', 'Request failed'))
 
@@ -1564,14 +1788,14 @@ class MessagingUI:
                     print("SYVO online users:", self.online_users)
                     self.update_find_people_list()
                     self.render_chat()
-                
+
 
                 elif kind == 'presence_list':
                     self.presence_users = event.get('users', [])
                     self.render_chat()
 
 
-                
+
                 elif kind == 'discovery_updated':
                     self.discovery_visible = event.get('visible', False)
 
@@ -1588,6 +1812,7 @@ class MessagingUI:
                     info = str(event.get('text', ''))
                     if 'Disconnected from server' in info:
                         self.connected = False
+                        self.update_account_avatar()
                         self.status.configure(text='● Disconnected', fg='#BD5555')
                     elif info.startswith('Connected as '):
                         self.status.configure(text='● ' + info, fg=self.accent)
@@ -1595,7 +1820,27 @@ class MessagingUI:
                         self.chat_hint.configure(text=info[:45])
         except Empty:
             pass
+        self.refresh_read_receipts()
         self.root.after(100, self.process_events)
+
+    def refresh_read_receipts(self):
+        """Acknowledge incoming messages in the active, focused chat."""
+        if not self.connected or self.client is None or not self.active:
+            return
+        if self.root.state() not in ('normal', 'zoomed') or not self.root.winfo_viewable():
+            return
+        focused = self.root.focus_get()
+        if focused is None or focused.winfo_toplevel() != self.root:
+            return
+        for msg in self.history.get(self.active, []):
+            message_id = msg.get('id')
+            if msg.get('sender') == 'me' or not message_id or message_id in self.read_sent:
+                continue
+            try:
+                self.client.action('read', id=message_id)
+                self.read_sent.add(message_id)
+            except OSError:
+                return
 
     def close(self):
         if self.client:
@@ -1606,32 +1851,79 @@ class MessagingUI:
         status = ' · Edited' if msg.get('edited') else ''
         if msg['sender'] == 'me' and msg.get('id'):
             total = msg.get('total', 1)
-            if msg.get('read'): status += f" · ✓✓ Read {msg['read']}/{total}" if total > 1 else " · ✓✓ Read"
-            elif msg.get('delivered'): status += f" · ✓✓ Delivered {msg['delivered']}/{total}" if total > 1 else " · ✓✓ Delivered"
-            else: status += ' · ✓ Sent'
+            if msg.get('read'):
+                status += f" · ✓✓ Read {msg['read']}/{total}" if total > 1 else " · ✓✓ Read"
+            elif msg.get('delivered'):
+                status += f" · ✓✓ Delivered {msg['delivered']}/{total}" if total > 1 else " · ✓✓ Delivered"
+            else:
+                status += ' · ✓ Sent'
         return status
 
     def request_action(self, kind, **fields):
         if not self.connected or not self.client:
-            messagebox.showwarning('SYVO', 'Connect first'); return
-        try: self.client.action(kind, **fields)
-        except OSError as exc: messagebox.showerror('SYVO', str(exc))
+            messagebox.showwarning('SYVO', 'Connect first');
+            return
+        try:
+            self.client.action(kind, **fields)
+        except OSError as exc:
+            messagebox.showerror('SYVO', str(exc))
 
     def manage_group(self):
         group = self.groups.get(self.active)
-        if not group: return
-        if group.get('owner') != self.me:
-            messagebox.showinfo(group['name'], ', '.join(group['members'])); return
-        value = simpledialog.askstring('Group members', 'Enter comma-separated usernames (include yourself):', initialvalue=', '.join(group['members']), parent=self.root)
-        if value is not None:
-            self.request_action('group_members', group_id=group['group_id'], members=[n.strip() for n in value.split(',') if n.strip()])
+        if not group:
+            return
+        if self.me not in group['members']:
+            return
+        window = tk.Toplevel(self.root)
+        window.title('Manage group')
+        window.transient(self.root)
+        gid = group['group_id']
+        tk.Label(window, text=group['name'], font=('Helvetica', 16, 'bold')).pack(padx=24, pady=12)
+
+        def edit_members():
+            current = self.groups.get('group:' + gid, group)
+            value = simpledialog.askstring('Group members', 'Enter comma-separated usernames (include yourself):',
+                                           initialvalue=', '.join(current['members']), parent=window)
+            if value is not None:
+                self.request_action('group_members', group_id=gid,
+                                    members=[n.strip() for n in value.split(',') if n.strip()])
+                window.destroy()
+
+        def change_picture():
+            filename = filedialog.askopenfilename(parent=window, filetypes=[('Images', '*.png *.jpg *.jpeg')])
+            if not filename:
+                return
+            try:
+                with Image.open(filename) as source:
+                    if source.width * source.height > 40_000_000:
+                        raise ValueError('Choose an image smaller than 40 megapixels.')
+                    image = ImageOps.fit(ImageOps.exif_transpose(source).convert('RGB'), (96, 96),
+                                         Image.Resampling.LANCZOS)
+                buffer = io.BytesIO()
+                image.save(buffer, format='PNG')
+                self.request_action('set_group_avatar', group_id=gid,
+                                    data=base64.b64encode(buffer.getvalue()).decode('ascii'))
+                window.destroy()
+            except (OSError, ValueError) as exc:
+                messagebox.showerror('Group picture', str(exc), parent=window)
+
+        def remove_picture():
+            self.request_action('set_group_avatar', group_id=gid, data='')
+            window.destroy()
+
+        for label, callback in [('Change group picture', change_picture), ('Remove group picture', remove_picture),
+                                ('Manage members', edit_members)]:
+            tk.Button(window, text=label, command=callback).pack(fill='x', padx=24, pady=6)
 
     def react_message(self, msg):
-        choices = ['👍','❤️','😂','🔥','😮','😢']
-        window = tk.Toplevel(self.root); window.title('React')
+        choices = ['👍', '❤️', '😂', '🔥', '😮', '😢']
+        window = tk.Toplevel(self.root);
+        window.title('React')
         for emoji in choices:
             def choose(e=emoji):
-                self.request_action('react', id=msg['id'], emoji=e); window.destroy()
+                self.request_action('react', id=msg['id'], emoji=e);
+                window.destroy()
+
             tk.Button(window, text=emoji, command=choose).pack(side='left', padx=4, pady=12)
 
     def edit_message(self, msg):
@@ -1640,19 +1932,37 @@ class MessagingUI:
 
     def attach_file(self):
         if not self.connected or not self.active:
-            messagebox.showwarning('SYVO', 'Connect and select a conversation first'); return
+            messagebox.showwarning('SYVO', 'Connect and select a conversation first');
+            return
         filename = filedialog.askopenfilename(parent=self.root)
         if not filename: return
         try:
             path = Path(filename)
-            with path.open('rb') as stream: data = stream.read(3*1024*1024+1)
-            if not 0 < len(data) <= 3*1024*1024: raise ValueError('Choose a nonempty file up to 3 MiB.')
-            self.request_action('message', to=self.active, text='', attachment={'name':path.name,'data':base64.b64encode(data).decode('ascii')})
-        except (OSError, ValueError) as exc: messagebox.showerror('Attachment', str(exc))
+            with path.open('rb') as stream:
+                data = stream.read(3 * 1024 * 1024 + 1)
+            if not 0 < len(data) <= 3 * 1024 * 1024: raise ValueError('Choose a nonempty file up to 3 MiB.')
+            self.request_action('message', to=self.active, text='',
+                                attachment={'name': path.name, 'data': base64.b64encode(data).decode('ascii')})
+        except (OSError, ValueError) as exc:
+            messagebox.showerror('Attachment', str(exc))
 
     def save_attachment(self, msg):
-        attachment = msg['attachment']
-        path = filedialog.asksaveasfilename(initialfile=Path(attachment['name']).name, parent=self.root)
-        if path:
-            try: Path(path).write_bytes(base64.b64decode(attachment['data'], validate=True))
-            except (OSError, ValueError) as exc: messagebox.showerror('Attachment', str(exc))
+        """Save a received attachment to a location selected by the user."""
+        try:
+            attachment = msg['attachment']
+            name = Path(attachment['name']).name
+            data = base64.b64decode(attachment['data'], validate=True)
+            downloads = Path.home() / 'Downloads'
+            path = filedialog.asksaveasfilename(
+                title='Save SYVO attachment',
+                initialdir=str(downloads if downloads.is_dir() else Path.home()),
+                initialfile=name,
+                defaultextension=Path(name).suffix,
+                parent=self.root,
+            )
+            if not path:
+                return
+            Path(path).write_bytes(data)
+            messagebox.showinfo('Attachment saved', f'File saved to:\n{path}', parent=self.root)
+        except (OSError, ValueError, KeyError, TypeError, tk.TclError) as exc:
+            messagebox.showerror('Attachment save failed', str(exc), parent=self.root)
