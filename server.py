@@ -1,11 +1,13 @@
 """SYVO restricted-network demo server; all state is temporary."""
 import socket, threading, json, uuid, os, base64
+import hashlib
 HOST = os.environ.get('SYVO_HOST', '127.0.0.1')
 PORT = 5050
 LIMIT = 3 * 1024 * 1024
 FRAME = 5 * 1024 * 1024
 lock = threading.RLock()
 clients, visibility, groups, messages = {}, {}, {}, {}
+avatars = {}
 REACTIONS = ('👍','❤️','😂','🔥','😮','😢')
 
 def send(name, event):
@@ -62,12 +64,59 @@ def handle(conn):
     finally:
         with lock:
             if name and clients.get(name,(None,))[0] is conn:
-                clients.pop(name,None); visibility.pop(name,None)
+                clients.pop(name,None); visibility.pop(name,None); avatars.pop(name,None)
         conn.close()
         if name: broadcast()
 
 def dispatch(name,m):
     kind=m.get('type')
+    if kind == 'set_group_avatar':
+        data = m.get('data')
+        if not isinstance(data, str) or len(data) > 65536:
+            raise ValueError('Invalid profile picture size')
+        if data:
+            raw = base64.b64decode(data, validate=True)
+            if (len(raw) < 33 or raw[:8] != b'\x89PNG\r\n\x1a\n'
+                    or raw[12:16] != b'IHDR'
+                    or int.from_bytes(raw[16:20], 'big') != 96
+                    or int.from_bytes(raw[20:24], 'big') != 96):
+                raise ValueError('Profile picture must be a 96 x 96 PNG')
+        gid = m.get('group_id')
+        with lock:
+            g = groups.get(gid)
+            if not g or name not in g['members']:
+                raise ValueError('Only group members can change the group picture')
+            g['avatar'] = data
+            e = group_event(gid)
+        for member in e['members']:
+            send(member, e)
+        return
+    if kind == 'set_avatar':
+        data = m.get('data')
+        if not isinstance(data, str) or len(data) > 65536:
+            raise ValueError('Invalid profile picture size')
+        if data:
+            raw = base64.b64decode(data, validate=True)
+            if (len(raw) < 33 or raw[:8] != b'\x89PNG\r\n\x1a\n'
+                    or raw[12:16] != b'IHDR'
+                    or int.from_bytes(raw[16:20], 'big') != 96
+                    or int.from_bytes(raw[20:24], 'big') != 96):
+                raise ValueError('Profile picture must be a 96 x 96 PNG')
+        with lock:
+            avatars[name] = data
+        send(name, {'type': 'avatar', 'username': name, 'data': data})
+        return
+    if kind == 'get_avatar':
+        username = m.get('username')
+        if not valid_name(username):
+            raise ValueError('Invalid avatar username')
+        with lock:
+            if username not in clients or username not in avatars:
+                return
+            data = avatars[username]
+        if m.get('version') != hashlib.sha256(data.encode('ascii')).hexdigest():
+            send(name, {'type': 'avatar', 'username': username, 'data': data})
+        return
     if kind=='list_users':
         with lock: users=sorted(n for n in clients if n!=name and visibility.get(n))
         send(name,{'type':'users_list','users':users}); return
@@ -80,6 +129,8 @@ def dispatch(name,m):
         if not isinstance(title,str) or not 1<=len(title.strip())<=50: raise ValueError('Invalid group name.')
         if not isinstance(members,list) or not 1<=len(members)<=19 or not all(valid_name(n) for n in members) or len(set(members+[name]))!=len(members)+1: raise ValueError('Invalid group participants.')
         with lock:
+            offline = [n for n in members if n not in clients]
+            if offline: raise ValueError('Not connected: ' + ', '.join(offline))
             if len(groups)>=100: raise ValueError('Group limit reached')
             gid=str(uuid.uuid4()); groups[gid]={'name':title.strip(),'owner':name,'members':[name]+members}; e=group_event(gid)
         for n in e['members']: send(n,e)
@@ -88,9 +139,14 @@ def dispatch(name,m):
         gid=m.get('group_id'); members=m.get('members')
         with lock:
             g=groups.get(gid)
-            if not g or g['owner']!=name: raise ValueError('Only the owner can change members')
+            if not g or name not in g['members']: raise ValueError('Only group members can change members')
             if not isinstance(members,list) or not 1<=len(members)<=20 or not all(valid_name(n) for n in members) or name not in members or len(set(members))!=len(members): raise ValueError('Invalid members')
-            removed=set(g['members'])-set(members); g['members']=members; e=group_event(gid,'group_created')
+            offline = [n for n in members if n not in g['members'] and n not in clients]
+            if offline: raise ValueError('Not connected: ' + ', '.join(offline))
+            removed=set(g['members'])-set(members)
+            g['members']=members
+            if g['owner'] not in members: g['owner']=members[0]
+            e=group_event(gid,'group_created')
         for n in removed: send(n,{'type':'group_removed','group_id':gid})
         for n in members: send(n,e)
         return
